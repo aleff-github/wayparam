@@ -157,6 +157,7 @@ jobs:
         with:
           name: wayparam-deb
           path: dist-deb/*.deb
+          retention-days: 7
       - name: Attach to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         env:
