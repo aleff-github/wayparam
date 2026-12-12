@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from . import __version__
@@ -586,10 +587,11 @@ def main(argv: list[str] | None = None) -> int:
             if progress:
                 progress.clear()
 
-            for record in iter_analysis_output(
-                history_result, cfg, cfg.analysis, display=args.stdout
-            ):
-                print(format_record(record, cfg.out_format), flush=True)
+            with closing(
+                iter_analysis_output(history_result, cfg, cfg.analysis, display=args.stdout)
+            ) as records:
+                for record in records:
+                    print(format_record(record, cfg.out_format), flush=True)
             return _report(history_result, cfg, args.stats)
 
         url_result = asyncio.run(run(cfg, on_record=on_record, on_progress=progress))

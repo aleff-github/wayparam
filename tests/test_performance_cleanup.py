@@ -75,8 +75,7 @@ def test_analysis_file_and_display_generated_once(tmp_path, monkeypatch, mode, f
     cfg = RunConfig(domains=domains, outdir=tmp_path, out_format=fmt)
     original = analysis.records_for
     expected = {
-        domain: original(result.analyses[domain], mode, report_complete=True)
-        for domain in domains
+        domain: original(result.analyses[domain], mode, report_complete=True) for domain in domains
     }
     calls = []
 

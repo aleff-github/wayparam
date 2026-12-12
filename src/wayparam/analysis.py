@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
@@ -799,13 +799,16 @@ def _analysis_batches(
         if history is None:
             continue
         stats = stats_by_domain.get(domain)
-        yield domain, records_for(
-            history,
-            mode,
-            timeline_granularity=cfg.timeline_granularity,
-            compare_periods=cfg.compare_periods,
-            report_complete=stats.complete if stats else None,
-            report_bounded=cfg.max_results > 0,
+        yield (
+            domain,
+            records_for(
+                history,
+                mode,
+                timeline_granularity=cfg.timeline_granularity,
+                compare_periods=cfg.compare_periods,
+                report_complete=stats.complete if stats else None,
+                report_bounded=cfg.max_results > 0,
+            ),
         )
 
 
@@ -827,18 +830,33 @@ def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: Analysi
 
 def iter_analysis_output(
     result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode, *, display: bool = True
-) -> Iterator[dict]:
-    """Generate each analysis once, preserving file-before-display semantics.
+) -> Generator[dict, None, None]:
+    """Write all files before display, reusing expensive aggregations.
 
-    When both destinations are requested, spool the structured records to a
-    temporary file instead of retaining every domain's analysis in memory.
-    This also ensures a closed stdout/browser cannot prevent later files
-    from being written.
+    A single domain needs no temporary storage. For multiple domains, spool
+    expensive analyses to bound memory; rebuild the cheap history projection.
+    A closed stdout/browser must not prevent later files from being written.
     """
     if not display:
         write_analysis_files(result, cfg, mode)
         return
     if not cfg.write_files:
+        for _, records in _analysis_batches(result, cfg, mode):
+            yield from records
+        return
+
+    # One domain already fits in the records_for list: no spool or second pass.
+    if len(cfg.domains) == 1:
+        cfg.outdir.mkdir(parents=True, exist_ok=True)
+        for domain, records in _analysis_batches(result, cfg, mode):
+            _write_analysis_batch(cfg, mode, domain, records)
+            yield from records
+        return
+
+    # History only sorts/projects endpoints. JSON encoding + decoding a spool
+    # costs more than rebuilding those records, especially with TXT output.
+    if mode == "history":
+        write_analysis_files(result, cfg, mode)
         for _, records in _analysis_batches(result, cfg, mode):
             yield from records
         return

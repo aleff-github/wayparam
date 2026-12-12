@@ -334,15 +334,19 @@ async def iter_original_urls(
             )
         )
         if pages is not None:
-            async for u in _iter_blocks(
+            blocks = _iter_blocks(
                 domain,
                 pages,
                 client=client,
                 http_config=http_config,
                 rate_limiter=rate_limiter,
                 opt=opt,
-            ):
-                yield u
+            )
+            try:
+                async for u in blocks:
+                    yield u
+            finally:
+                await blocks.aclose()
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "
@@ -368,7 +372,7 @@ async def _iter_capture_blocks(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
-) -> AsyncIterator[CaptureRecord]:
+) -> AsyncGenerator[CaptureRecord, None]:
     lines = _iter_blocks(
         domain,
         pages,
@@ -458,15 +462,19 @@ async def iter_captures(
             )
         )
         if pages is not None:
-            async for capture in _iter_capture_blocks(
+            blocks = _iter_capture_blocks(
                 domain,
                 pages,
                 client=client,
                 http_config=http_config,
                 rate_limiter=rate_limiter,
                 opt=opt,
-            ):
-                yield capture
+            )
+            try:
+                async for capture in blocks:
+                    yield capture
+            finally:
+                await blocks.aclose()
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "

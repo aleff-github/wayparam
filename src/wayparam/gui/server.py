@@ -23,6 +23,7 @@ import secrets
 import socket
 import sys
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Optional, cast
 from urllib.parse import parse_qs, urlsplit
@@ -356,15 +357,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 errors = source_result.errors
             elif cfg.analysis:
                 history_result = asyncio.run(run_history(cfg))
-                for record in iter_analysis_output(history_result, cfg, cfg.analysis):
-                    chunk(
-                        {
-                            "type": "analysis",
-                            "mode": cfg.analysis,
-                            "record": record,
-                            "text": format_record(record, cfg.out_format),
-                        }
-                    )
+                with closing(iter_analysis_output(history_result, cfg, cfg.analysis)) as records:
+                    for record in records:
+                        chunk(
+                            {
+                                "type": "analysis",
+                                "mode": cfg.analysis,
+                                "record": record,
+                                "text": format_record(record, cfg.out_format),
+                            }
+                        )
                 stats = history_result.stats
                 errors = history_result.errors
             else:

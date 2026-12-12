@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, TextIO
@@ -26,9 +26,7 @@ def now_utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def result_path(
-    outdir: Path, domain: str, fmt: OutputFormat, *, mode: str | None = None
-) -> Path:
+def result_path(outdir: Path, domain: str, fmt: OutputFormat, *, mode: str | None = None) -> Path:
     """Keep filename escaping identical for all output modes."""
     safe_domain = quote(domain, safe=".-_")
     suffix = f".{mode}" if mode is not None else ""
@@ -43,6 +41,9 @@ def open_outfile(path: Path) -> TextIO:
 def _record_line(rec: UrlRecord, fmt: OutputFormat) -> str:
     if fmt == "txt":
         return rec.url
+    if type(rec) is not UrlRecord:
+        # Preserve the public writers' support for extended dataclass records.
+        return json.dumps(asdict(rec), ensure_ascii=False)
     return json.dumps(
         {
             "domain": rec.domain,
