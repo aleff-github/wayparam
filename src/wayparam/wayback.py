@@ -233,6 +233,17 @@ async def _iter_blocks(
             yield line
 
 
+def _warn_resume_collapse(domain: str, opt: CdxOptions) -> None:
+    # Collapse drops one row per resumeKey boundary; block pagination avoids it.
+    log.warning(
+        "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
+        "Use --pagination blocks, leave --pagination auto (the default), "
+        "or use --no-collapse for a complete result set.",
+        domain,
+        opt.collapse,
+    )
+
+
 async def _iter_resume(
     domain: str,
     *,
@@ -264,13 +275,7 @@ async def _iter_resume(
             # Measured against the live API: once a request resumes from a
             # resumeKey, collapsing drops exactly one row at each page
             # boundary. --pagination blocks does not have this problem.
-            log.warning(
-                "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
-                "Use --pagination blocks, leave --pagination auto (the default), "
-                "or use --no-collapse for a complete result set.",
-                domain,
-                opt.collapse,
-            )
+            _warn_resume_collapse(domain, opt)
             warned_about_collapse = True
 
         if new_resume_key in seen_resume_keys:
@@ -360,19 +365,18 @@ async def _iter_capture_blocks(
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
 ) -> AsyncIterator[CaptureRecord]:
-    for page in range(pages):
-        if rate_limiter:
-            await rate_limiter.wait()
-        async for line in iter_lines(
-            client,
-            CDX_ENDPOINT,
-            params=_build_block_params(domain, opt, page),
-            config=http_config,
-        ):
-            record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
-            if record is None:
-                raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
-            yield record
+    async for line in _iter_blocks(
+        domain,
+        pages,
+        client=client,
+        http_config=http_config,
+        rate_limiter=rate_limiter,
+        opt=opt,
+    ):
+        record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
+        if record is None:
+            raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
+        yield record
 
 
 async def _iter_capture_resume(
@@ -402,13 +406,7 @@ async def _iter_capture_resume(
             break
 
         if opt.collapse and not warned_about_collapse:
-            log.warning(
-                "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
-                "Use --pagination blocks, leave --pagination auto (the default), "
-                "or use --no-collapse for a complete result set.",
-                domain,
-                opt.collapse,
-            )
+            _warn_resume_collapse(domain, opt)
             warned_about_collapse = True
 
         if new_resume_key in seen_resume_keys:

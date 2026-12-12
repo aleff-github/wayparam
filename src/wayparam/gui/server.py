@@ -18,6 +18,7 @@ import asyncio
 import http.server
 import json
 import logging
+import math
 import secrets
 import socket
 import sys
@@ -27,7 +28,7 @@ from typing import Optional, cast
 from urllib.parse import parse_qs, urlsplit
 
 from .. import __version__
-from ..analysis import format_record, records_for, run_history, write_analysis_files
+from ..analysis import format_record, iter_analysis_output, run_history
 from ..config import (
     AnalysisMode,
     RunConfig,
@@ -134,7 +135,7 @@ def config_from_request(data: dict) -> RunConfig:
     def _int(key: str, default: int, lo: int, hi: int) -> int:
         try:
             return max(lo, min(hi, int(data.get(key, default))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
 
     def _float(key: str, default: float, lo: float, hi: float) -> float:
@@ -142,9 +143,12 @@ def config_from_request(data: dict) -> RunConfig:
         if raw is None or raw == "":
             return default
         try:
-            return max(lo, min(hi, float(raw)))
-        except (TypeError, ValueError):
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
             return default
+        if not math.isfinite(value):
+            return default
+        return max(lo, min(hi, value))
 
     return RunConfig(
         domains=domains,
@@ -352,29 +356,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 errors = source_result.errors
             elif cfg.analysis:
                 history_result = asyncio.run(run_history(cfg))
-                write_analysis_files(history_result, cfg, cfg.analysis)
-                stats_by_domain = {item.domain: item for item in history_result.stats}
-                for domain in cfg.domains:
-                    history = history_result.analyses.get(domain)
-                    if history is None:
-                        continue
-                    domain_stats = stats_by_domain.get(domain)
-                    for record in records_for(
-                        history,
-                        cfg.analysis,
-                        timeline_granularity=cfg.timeline_granularity,
-                        compare_periods=cfg.compare_periods,
-                        report_complete=domain_stats.complete if domain_stats else None,
-                        report_bounded=cfg.max_results > 0,
-                    ):
-                        chunk(
-                            {
-                                "type": "analysis",
-                                "mode": cfg.analysis,
-                                "record": record,
-                                "text": format_record(record, cfg.out_format),
-                            }
-                        )
+                for record in iter_analysis_output(history_result, cfg, cfg.analysis):
+                    chunk(
+                        {
+                            "type": "analysis",
+                            "mode": cfg.analysis,
+                            "record": record,
+                            "text": format_record(record, cfg.out_format),
+                        }
+                    )
                 stats = history_result.stats
                 errors = history_result.errors
             else:

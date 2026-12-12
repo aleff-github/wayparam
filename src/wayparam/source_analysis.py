@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 import json
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from urllib.parse import quote
 
 from .config import RunConfig
 from .core import DomainStats, ProgressCallback, fingerprint, run
-from .output import OutputFormat, UrlRecord
+from .output import OutputFormat, UrlRecord, result_path
 from .providers import SourceName
 
 
@@ -61,13 +61,13 @@ class _Accumulator:
     def __init__(self, sources: tuple[SourceName, ...]):
         self.sources = sources
         self._bits: dict[str, int] = {source: 1 << i for i, source in enumerate(sources)}
-        self._masks: dict[str, dict[int, int]] = {}
+        self._masks: dict[str, dict[int, int]] = defaultdict(dict)
 
     def add(self, record: UrlRecord) -> None:
         bit = self._bits.get(record.source)
         if bit is None:
             return
-        masks = self._masks.setdefault(record.domain, {})
+        masks = self._masks[record.domain]
         fp = fingerprint(record.url)
         masks[fp] = masks.get(fp, 0) | bit
 
@@ -77,16 +77,16 @@ class _Accumulator:
         for bit in self._bits.values():
             all_mask |= bit
 
+        counts = Counter(masks.values())
         source_counts: dict[str, int] = {
-            source: sum(bool(mask & self._bits[source]) for mask in masks.values())
+            source: sum(count for mask, count in counts.items() if mask & self._bits[source])
             for source in self.sources
         }
         exclusive_counts: dict[str, int] = {
-            source: sum(mask == self._bits[source] for mask in masks.values())
-            for source in self.sources
+            source: counts[self._bits[source]] for source in self.sources
         }
-        shared_urls = sum(bin(mask).count("1") >= 2 for mask in masks.values())
-        overlap_urls = sum(mask == all_mask for mask in masks.values())
+        shared_urls = sum(count for mask, count in counts.items() if mask & (mask - 1))
+        overlap_urls = counts[all_mask]
 
         return SourceSummary(
             domain=domain,
@@ -217,8 +217,7 @@ def format_source_summary(summary: SourceSummary, fmt: OutputFormat) -> str:
 
 
 def _summary_path(outdir: Path, domain: str, fmt: OutputFormat) -> Path:
-    safe_domain = quote(domain, safe=".-_")
-    return outdir / f"{safe_domain}.sources.{fmt}"
+    return result_path(outdir, domain, fmt, mode="sources")
 
 
 def write_source_summary_files(result: SourceSummaryRunResult, cfg: RunConfig) -> None:

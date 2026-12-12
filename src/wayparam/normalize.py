@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 TRACKING_PREFIXES = ("utm_",)
 TRACKING_KEYS = {
@@ -54,6 +54,13 @@ def canonicalize_url(url: str, opt: NormalizeOptions) -> str | None:
     """
     try:
         parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    return _canonicalize_parts(parts, opt)
+
+
+def _canonicalize_parts(parts: SplitResult, opt: NormalizeOptions) -> str | None:
+    try:
         host = parts.hostname
         port = parts.port
     except ValueError:
@@ -77,24 +84,15 @@ def canonicalize_url(url: str, opt: NormalizeOptions) -> str | None:
     path = parts.path or "/"
 
     qsl = parse_qsl(parts.query, keep_blank_values=True)
-    out: list[tuple[str, str]] = []
+    # Deduplicate after masking, preserving the first occurrence of each pair.
+    pairs: dict[tuple[str, str], None] = {}
     for k, v in qsl:
         if opt.drop_tracking and _is_tracking_key(k):
             continue
         if opt.drop_empty and k.strip() == "":
             continue
-        out.append((k, v if opt.keep_values else opt.placeholder))
-
-    # Masking collapses distinct values, so `?id=1&id=2` would otherwise come
-    # out as `?id=FUZZ&id=FUZZ`. Identical pairs add nothing either way.
-    seen_pairs: set[tuple[str, str]] = set()
-    unique: list[tuple[str, str]] = []
-    for kv in out:
-        if kv in seen_pairs:
-            continue
-        seen_pairs.add(kv)
-        unique.append(kv)
-    out = unique
+        pairs[(k, v if opt.keep_values else opt.placeholder)] = None
+    out = list(pairs)
 
     if opt.sort_params:
         out.sort(key=lambda kv: (kv[0].lower(), kv[0], kv[1]))
