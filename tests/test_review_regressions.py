@@ -252,3 +252,68 @@ def test_gui_nonfinite_integer_fields_use_defaults(value):
         50000,
         5,
     )
+
+
+@pytest.mark.parametrize("mode", ["history", "summary"])
+def test_analysis_releases_each_domain_batch_before_building_the_next(tmp_path, monkeypatch, mode):
+    import weakref
+
+    from wayparam import analysis
+    from wayparam.config import RunConfig
+
+    class Batch(list):
+        pass
+
+    refs = []
+    original = analysis.records_for
+
+    def tracked(history, requested, **kwargs):
+        assert not refs or refs[-1]() is None, "previous domain batch is still retained"
+        batch = Batch(original(history, requested, **kwargs))
+        refs.append(weakref.ref(batch))
+        return batch
+
+    monkeypatch.setattr(analysis, "records_for", tracked)
+    domains = ["example.com", "example.org"]
+    result = analysis.HistoryRunResult(analyses={d: analysis.DomainHistory(d) for d in domains})
+    cfg = RunConfig(domains=domains, outdir=tmp_path)
+    stream = analysis.iter_analysis_output(result, cfg, mode)
+    list(stream)
+    assert all(ref() is None for ref in refs)
+
+
+def test_cli_keyboard_interrupt_closes_analysis_iterator(monkeypatch):
+    from wayparam import analysis, cli
+    from wayparam.config import RunConfig
+
+    retained, closed = [], []
+
+    async def fake_run(*args, **kwargs):
+        return analysis.HistoryRunResult()
+
+    def records(*args, **kwargs):
+        def generate():
+            try:
+                yield analysis.records_for(analysis.DomainHistory("example.com"), "summary")[0]
+            finally:
+                closed.append(True)
+
+        stream = generate()
+        retained.append(stream)
+        return stream
+
+    class InterruptedStdout(io.StringIO):
+        def write(self, text):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run_history", fake_run)
+    monkeypatch.setattr(cli, "iter_analysis_output", records)
+    monkeypatch.setattr(
+        cli,
+        "build_config",
+        lambda args: RunConfig(domains=["example.com"], analysis="summary", write_files=False),
+    )
+    monkeypatch.setattr(cli.sys, "stdout", InterruptedStdout())
+    assert cli.main(["-d", "example.com", "--summary", "--stdout", "--quiet"]) == 130
+    assert closed == [True]
+    assert len(retained) == 1

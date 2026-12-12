@@ -826,6 +826,8 @@ def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: Analysi
     cfg.outdir.mkdir(parents=True, exist_ok=True)
     for domain, records in _analysis_batches(result, cfg, mode):
         _write_analysis_batch(cfg, mode, domain, records)
+        # Release this domain before records_for allocates the next batch.
+        del records
 
 
 def iter_analysis_output(
@@ -843,6 +845,7 @@ def iter_analysis_output(
     if not cfg.write_files:
         for _, records in _analysis_batches(result, cfg, mode):
             yield from records
+            del records
         return
 
     # One domain already fits in the records_for list: no spool or second pass.
@@ -859,6 +862,7 @@ def iter_analysis_output(
         write_analysis_files(result, cfg, mode)
         for _, records in _analysis_batches(result, cfg, mode):
             yield from records
+            del records
         return
 
     cfg.outdir.mkdir(parents=True, exist_ok=True)
@@ -867,6 +871,7 @@ def iter_analysis_output(
             _write_analysis_batch(cfg, mode, domain, records)
             for record in records:
                 spool.write(json.dumps(record, ensure_ascii=False) + "\n")
+            del records
         spool.seek(0)
         for line in spool:
             yield json.loads(line)
