@@ -111,9 +111,7 @@ class PathTopology:
     parameters: set[str] = field(default_factory=set)
     parameter_sets: dict[tuple[str, ...], ParameterSetHistory] = field(default_factory=dict)
 
-    def add_endpoint(
-        self, endpoint: EndpointHistory, *, parts: SplitResult | None = None
-    ) -> None:
+    def add_endpoint(self, endpoint: EndpointHistory, *, parts: SplitResult | None = None) -> None:
         if parts is None:
             parts = urlsplit(endpoint.url)
         if parts.scheme:
@@ -370,6 +368,7 @@ class DomainHistory:
         urls: Counter[str] = Counter()
         new_urls: Counter[str] = Counter()
         params_by_period: dict[str, set[str]] = {}
+        params_first_seen: dict[str, str | None] = {}
 
         for endpoint in self.endpoints.values():
             endpoint_periods = {period(month) for month in endpoint.capture_months}
@@ -379,14 +378,16 @@ class DomainHistory:
             for bucket in endpoint_periods:
                 urls[bucket] += 1
                 params_by_period.setdefault(bucket, set()).update(names)
+            for name in names:
+                params_first_seen[name] = _min_ts(params_first_seen.get(name), endpoint.first_seen)
 
             if endpoint.first_seen and len(endpoint.first_seen) >= 6:
                 new_urls[period(endpoint.first_seen[:6])] += 1
 
         new_params: Counter[str] = Counter()
-        for item in self.parameters().values():
-            if item.first_seen and len(item.first_seen) >= 6:
-                new_params[period(item.first_seen[:6])] += 1
+        for first_seen in params_first_seen.values():
+            if first_seen and len(first_seen) >= 6:
+                new_params[period(first_seen[:6])] += 1
 
         periods = sorted(
             set(captures) | set(urls) | set(new_urls) | set(params_by_period) | set(new_params)
@@ -786,8 +787,7 @@ def format_record(record: dict, fmt: OutputFormat) -> str:
 
 
 def analysis_path(outdir: Path, domain: str, mode: AnalysisMode, fmt: OutputFormat) -> Path:
-    extension = "jsonl" if fmt == "jsonl" else "txt"
-    return result_path(outdir, domain, extension, mode=mode)
+    return result_path(outdir, domain, "jsonl" if fmt == "jsonl" else "txt", mode=mode)
 
 
 def _analysis_batches(

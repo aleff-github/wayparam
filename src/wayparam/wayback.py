@@ -217,20 +217,24 @@ async def _iter_blocks(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     for page in range(pages):
         # Streamed, not buffered: a block page is the one response that can run
         # to tens of megabytes, and the whole point of asking for many blocks at
         # once is to make it big.
         if rate_limiter:
             await rate_limiter.wait()
-        async for line in iter_lines(
+        lines = iter_lines(
             client,
             CDX_ENDPOINT,
             params=_build_block_params(domain, opt, page),
             config=http_config,
-        ):
-            yield line
+        )
+        try:
+            async for line in lines:
+                yield line
+        finally:
+            await lines.aclose()
 
 
 def _warn_resume_collapse(domain: str, opt: CdxOptions) -> None:
@@ -365,18 +369,22 @@ async def _iter_capture_blocks(
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
 ) -> AsyncIterator[CaptureRecord]:
-    async for line in _iter_blocks(
+    lines = _iter_blocks(
         domain,
         pages,
         client=client,
         http_config=http_config,
         rate_limiter=rate_limiter,
         opt=opt,
-    ):
-        record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
-        if record is None:
-            raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
-        yield record
+    )
+    try:
+        async for line in lines:
+            record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
+            if record is None:
+                raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
+            yield record
+    finally:
+        await lines.aclose()
 
 
 async def _iter_capture_resume(
