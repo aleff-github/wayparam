@@ -9,8 +9,9 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Generator, Iterator
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
-from itertools import combinations
+from itertools import combinations, islice
 from pathlib import Path
 from tempfile import TemporaryFile
 from urllib.parse import SplitResult, parse_qsl, urlsplit
@@ -866,12 +867,52 @@ def iter_analysis_output(
         return
 
     cfg.outdir.mkdir(parents=True, exist_ok=True)
-    with TemporaryFile(mode="w+t", encoding="utf-8", newline="\n") as spool:
+    storage = ExitStack()
+    try:
+        spool = storage.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
+    except OSError:
+        spool = None
+    failed = False
+    displayed = 0
+    try:
         for domain, records in _analysis_batches(result, cfg, mode):
+            # Final-file failures must propagate; only temporary I/O is optional.
             _write_analysis_batch(cfg, mode, domain, records)
-            for record in records:
-                spool.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if spool is not None and not failed:
+                for record in records:
+                    line = json.dumps(record, ensure_ascii=False) + "\n"
+                    try:
+                        spool.write(line)
+                    except OSError:
+                        failed = True
+                        break
             del records
-        spool.seek(0)
-        for line in spool:
-            yield json.loads(line)
+        if spool is not None and not failed:
+            try:
+                spool.seek(0)  # Also flushes buffered writes before replay.
+            except OSError:
+                failed = True
+            while not failed:
+                try:
+                    line = spool.readline()
+                except OSError:
+                    break
+                if not line:
+                    return
+                # Keep the yield outside the I/O handler: consumer errors are not
+                # storage failures and must never trigger replay.
+                yield json.loads(line)
+                displayed += 1
+    finally:
+        # A failed buffered write may fail again on close. Final files are already
+        # authoritative; ExitStack still attempts to release the temporary handle.
+        with suppress(OSError):
+            storage.close()
+
+    # No temporary storage, or a failed replay: regenerate only display records.
+    # Skip any prefix already delivered so a late read failure cannot duplicate it.
+    for _, records in _analysis_batches(result, cfg, mode):
+        skip = min(displayed, len(records))
+        displayed -= skip
+        yield from islice(records, skip, None)
+        del records
