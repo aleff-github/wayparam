@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
+from .normalize import NormalizeOptions, _canonicalize_parts
+
 DEFAULT_EXT_BLACKLIST = {
     ".7z",
     ".avi",
@@ -73,6 +75,10 @@ def is_boring(url: str, opt: FilterOptions) -> bool:
     except ValueError:
         return True
 
+    return _is_boring_path(path, opt)
+
+
+def _is_boring_path(path: str, opt: FilterOptions) -> bool:
     ext = PurePosixPath(path).suffix.lower()
 
     if ext:
@@ -90,6 +96,22 @@ def is_boring(url: str, opt: FilterOptions) -> bool:
         return any(rx.search(path) for rx in opt.path_exclude_regex)
 
     return False
+
+
+def filter_and_canonicalize(
+    url: str, filters: FilterOptions, normalize: NormalizeOptions
+) -> str | None:
+    """Share the parsed URL while retaining the filter's raw-path semantics."""
+    try:
+        parts = urlsplit(url)
+        if _is_boring_path(parts.path, filters):
+            return None
+        stripped = url.strip()
+        if stripped != url:
+            parts = urlsplit(stripped)
+    except ValueError:
+        return None
+    return _canonicalize_parts(parts, normalize)
 
 
 def parse_ext_set(csv: str) -> set[str]:

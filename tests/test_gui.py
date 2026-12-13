@@ -859,3 +859,30 @@ def test_provenance_stream_exposes_source_and_timestamp(server, monkeypatch):
     assert url_event["source"] == "commoncrawl"
     assert url_event["fetched_at"] == "2026-09-21T12:34:56+00:00"
     assert events[0]["provenance"] is True
+
+
+@pytest.mark.parametrize(
+    "error,unexpected",
+    [
+        (BrokenPipeError("closed viewer"), False),
+        (ConnectionResetError("closed viewer"), False),
+        (TimeoutError("idle viewer"), False),
+        (ValueError("unexpected handler failure"), True),
+    ],
+)
+def test_server_error_reporting_distinguishes_disconnects(error, unexpected, capsys, caplog):
+    from wayparam.gui.server import Server
+
+    caplog.set_level("DEBUG", logger="wayparam.gui")
+    server = object.__new__(Server)
+    try:
+        raise error
+    except Exception:
+        server.handle_error(None, ("127.0.0.1", 12345))
+    stderr = capsys.readouterr().err
+    if unexpected:
+        assert "ValueError: unexpected handler failure" in stderr
+        assert "went away" not in caplog.text
+    else:
+        assert stderr == ""
+        assert "went away" in caplog.text
