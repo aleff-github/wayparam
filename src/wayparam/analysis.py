@@ -839,6 +839,7 @@ def iter_analysis_output(
     A single domain needs no temporary storage. For multiple domains, spool
     expensive analyses to bound memory; rebuild the cheap history projection.
     A closed stdout/browser must not prevent later files from being written.
+    Unavailable temporary storage falls back to regeneration.
     """
     if not display:
         write_analysis_files(result, cfg, mode)
@@ -885,6 +886,9 @@ def iter_analysis_output(
                         spool.write(line)
                     except OSError:
                         failed = True
+                        # Reclaim shared disk space before writing later files.
+                        with suppress(OSError):
+                            storage.close()
                         break
             del records
         if spool is not None and not failed:

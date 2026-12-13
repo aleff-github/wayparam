@@ -118,3 +118,39 @@ def test_spool_does_not_swallow_consumer_oserror(tmp_path, monkeypatch):
     with pytest.raises(BrokenPipeError, match="consumer disconnected"):
         stream.throw(BrokenPipeError("consumer disconnected"))
     assert calls == cfg.domains
+
+
+def test_failed_spool_releases_space_before_next_final_file(tmp_path, monkeypatch):
+    result, cfg = fixture_run(tmp_path)
+    real_temp = analysis.TemporaryFile
+    real_write = analysis._write_analysis_batch
+    handles = []
+    written = []
+
+    class FullSpool:
+        def __init__(self, **kwargs):
+            self.file = real_temp(**kwargs)
+            handles.append(self.file)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, text):
+            self.file.write(text)
+            raise OSError(errno.ENOSPC, "temporary file exhausted shared storage")
+
+    def write_final(config, mode, domain, records):
+        if written and not all(handle.closed for handle in handles):
+            raise OSError(errno.ENOSPC, "failed temporary still occupies shared storage")
+        real_write(config, mode, domain, records)
+        written.append(domain)
+
+    monkeypatch.setattr(analysis, "TemporaryFile", FullSpool)
+    monkeypatch.setattr(analysis, "_write_analysis_batch", write_final)
+    records = list(analysis.iter_analysis_output(result, cfg, "summary"))
+    assert [record["domain"] for record in records] == cfg.domains
+    assert written == cfg.domains  # final files are written once, before display
+    assert all(handle.closed for handle in handles)
