@@ -1,3 +1,14 @@
+wayparam (1.0.2-1) noble; urgency=medium
+
+  * New upstream release.
+  * Clarify the license as GPL-3.0-only in debian/copyright, matching the
+    upstream SPDX headers and package metadata.
+  * Move the web UI out of the wayparam package for every supported Python
+    version, not only the first, so both packages install together on
+    systems that build for more than one Python 3.
+
+ -- Aleff <alessandro.greco.1@protonmail.com>  Mon, 21 Dec 2026 19:30:00 +0100
+
 wayparam (1.0.1-1) noble; urgency=medium
 
   * New upstream bugfix and performance release.
