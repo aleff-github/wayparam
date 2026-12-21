@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+- Faster historical analysis and output on large runs, with unchanged TXT/JSONL output: multi-domain analyses that are both saved and displayed no longer build their expensive records twice, and completed domains are released before the next is built. In offline benchmarks at one million URLs, timeline analysis and two-domain summary and evidence-report runs took about half the time, and JSONL output about a third less
+- Web UI: in the side-by-side layout the results pane and Stop button stay on screen after pressing Start, and the form and results scroll independently
+- Web UI: infinite, NaN or overflowing numeric settings now fall back to their defaults
+
 ## 1.0.0
 - Added JSONL-only `--report` evidence bundles with the versioned `wayparam-evidence-report/v1` schema, combining summary, endpoint history, parameter history, timeline, topology and co-occurrence from one Wayback metadata pass
 - Added optional `--report-changes BASELINE COMPARISON` to include temporal change evidence in the same report bundle
