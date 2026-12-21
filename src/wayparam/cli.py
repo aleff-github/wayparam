@@ -9,15 +9,15 @@ import math
 import os
 import re
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from . import __version__
 from .analysis import (
     HistoryRunResult,
     format_record,
-    records_for,
+    iter_analysis_output,
     run_history,
-    write_analysis_files,
 )
 from .config import AnalysisMode, RunConfig, build_filter_options, validate_compare_periods
 from .core import RunResult, run
@@ -587,23 +587,11 @@ def main(argv: list[str] | None = None) -> int:
             if progress:
                 progress.clear()
 
-            write_analysis_files(history_result, cfg, cfg.analysis)
-            if args.stdout:
-                stats_by_domain = {item.domain: item for item in history_result.stats}
-                for domain in cfg.domains:
-                    history = history_result.analyses.get(domain)
-                    if history is None:
-                        continue
-                    stats = stats_by_domain.get(domain)
-                    for record in records_for(
-                        history,
-                        cfg.analysis,
-                        timeline_granularity=cfg.timeline_granularity,
-                        compare_periods=cfg.compare_periods,
-                        report_complete=stats.complete if stats else None,
-                        report_bounded=cfg.max_results > 0,
-                    ):
-                        print(format_record(record, cfg.out_format), flush=True)
+            with closing(
+                iter_analysis_output(history_result, cfg, cfg.analysis, display=args.stdout)
+            ) as records:
+                for record in records:
+                    print(format_record(record, cfg.out_format), flush=True)
             return _report(history_result, cfg, args.stats)
 
         url_result = asyncio.run(run(cfg, on_record=on_record, on_progress=progress))

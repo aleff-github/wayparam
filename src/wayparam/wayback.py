@@ -217,20 +217,35 @@ async def _iter_blocks(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     for page in range(pages):
         # Streamed, not buffered: a block page is the one response that can run
         # to tens of megabytes, and the whole point of asking for many blocks at
         # once is to make it big.
         if rate_limiter:
             await rate_limiter.wait()
-        async for line in iter_lines(
+        lines = iter_lines(
             client,
             CDX_ENDPOINT,
             params=_build_block_params(domain, opt, page),
             config=http_config,
-        ):
-            yield line
+        )
+        try:
+            async for line in lines:
+                yield line
+        finally:
+            await lines.aclose()
+
+
+def _warn_resume_collapse(domain: str, opt: CdxOptions) -> None:
+    # Collapse drops one row per resumeKey boundary; block pagination avoids it.
+    log.warning(
+        "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
+        "Use --pagination blocks, leave --pagination auto (the default), "
+        "or use --no-collapse for a complete result set.",
+        domain,
+        opt.collapse,
+    )
 
 
 async def _iter_resume(
@@ -264,13 +279,7 @@ async def _iter_resume(
             # Measured against the live API: once a request resumes from a
             # resumeKey, collapsing drops exactly one row at each page
             # boundary. --pagination blocks does not have this problem.
-            log.warning(
-                "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
-                "Use --pagination blocks, leave --pagination auto (the default), "
-                "or use --no-collapse for a complete result set.",
-                domain,
-                opt.collapse,
-            )
+            _warn_resume_collapse(domain, opt)
             warned_about_collapse = True
 
         if new_resume_key in seen_resume_keys:
@@ -325,15 +334,19 @@ async def iter_original_urls(
             )
         )
         if pages is not None:
-            async for u in _iter_blocks(
+            blocks = _iter_blocks(
                 domain,
                 pages,
                 client=client,
                 http_config=http_config,
                 rate_limiter=rate_limiter,
                 opt=opt,
-            ):
-                yield u
+            )
+            try:
+                async for u in blocks:
+                    yield u
+            finally:
+                await blocks.aclose()
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "
@@ -359,20 +372,23 @@ async def _iter_capture_blocks(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
-) -> AsyncIterator[CaptureRecord]:
-    for page in range(pages):
-        if rate_limiter:
-            await rate_limiter.wait()
-        async for line in iter_lines(
-            client,
-            CDX_ENDPOINT,
-            params=_build_block_params(domain, opt, page),
-            config=http_config,
-        ):
+) -> AsyncGenerator[CaptureRecord, None]:
+    lines = _iter_blocks(
+        domain,
+        pages,
+        client=client,
+        http_config=http_config,
+        rate_limiter=rate_limiter,
+        opt=opt,
+    )
+    try:
+        async for line in lines:
             record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
             if record is None:
                 raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
             yield record
+    finally:
+        await lines.aclose()
 
 
 async def _iter_capture_resume(
@@ -402,13 +418,7 @@ async def _iter_capture_resume(
             break
 
         if opt.collapse and not warned_about_collapse:
-            log.warning(
-                "%s: resumeKey paging with collapse=%s drops one URL per page boundary. "
-                "Use --pagination blocks, leave --pagination auto (the default), "
-                "or use --no-collapse for a complete result set.",
-                domain,
-                opt.collapse,
-            )
+            _warn_resume_collapse(domain, opt)
             warned_about_collapse = True
 
         if new_resume_key in seen_resume_keys:
@@ -452,15 +462,19 @@ async def iter_captures(
             )
         )
         if pages is not None:
-            async for capture in _iter_capture_blocks(
+            blocks = _iter_capture_blocks(
                 domain,
                 pages,
                 client=client,
                 http_config=http_config,
                 rate_limiter=rate_limiter,
                 opt=opt,
-            ):
-                yield capture
+            )
+            try:
+                async for capture in blocks:
+                    yield capture
+            finally:
+                await blocks.aclose()
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "

@@ -8,19 +8,21 @@ import asyncio
 import json
 import logging
 from collections import Counter
+from collections.abc import Generator, Iterator
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
-from itertools import combinations
+from itertools import combinations, islice
 from pathlib import Path
-from urllib.parse import parse_qsl, quote, urlsplit
+from tempfile import TemporaryFile
+from urllib.parse import SplitResult, parse_qsl, urlsplit
 
 import httpx
 
 from . import __version__
 from .config import AnalysisMode, RunConfig, TimelineGranularity
 from .core import Budget, DomainStats, ProgressCallback, client_kwargs
-from .filters import is_boring
-from .normalize import canonicalize_url
-from .output import OutputFormat, open_outfile
+from .filters import filter_and_canonicalize
+from .output import OutputFormat, open_outfile, result_path
 from .ratelimit import RateLimiter
 from .wayback import CaptureRecord, iter_captures
 
@@ -110,8 +112,9 @@ class PathTopology:
     parameters: set[str] = field(default_factory=set)
     parameter_sets: dict[tuple[str, ...], ParameterSetHistory] = field(default_factory=dict)
 
-    def add_endpoint(self, endpoint: EndpointHistory) -> None:
-        parts = urlsplit(endpoint.url)
+    def add_endpoint(self, endpoint: EndpointHistory, *, parts: SplitResult | None = None) -> None:
+        if parts is None:
+            parts = urlsplit(endpoint.url)
         if parts.scheme:
             self.schemes.add(parts.scheme)
         self.urls += 1
@@ -138,11 +141,15 @@ class ParameterPairHistory:
     first_seen: str | None = None
     last_seen: str | None = None
 
-    def add_endpoint(self, endpoint: EndpointHistory) -> None:
-        parts = urlsplit(endpoint.url)
+    def add_endpoint(
+        self, endpoint: EndpointHistory, *, route: tuple[str, str] | None = None
+    ) -> None:
+        if route is None:
+            parts = urlsplit(endpoint.url)
+            route = (parts.netloc, parts.path or "/")
         self.urls += 1
         self.captures += endpoint.captures
-        self.routes.add((parts.netloc, parts.path or "/"))
+        self.routes.add(route)
         self.first_seen = _min_ts(self.first_seen, endpoint.first_seen)
         self.last_seen = _max_ts(self.last_seen, endpoint.last_seen)
 
@@ -184,16 +191,16 @@ class DomainHistory:
         pairs: dict[tuple[str, str], ParameterPairHistory] = {}
 
         for endpoint in self.endpoints.values():
-            names = sorted(
-                {key for key, _ in parse_qsl(urlsplit(endpoint.url).query, keep_blank_values=True)}
-            )
+            parts = urlsplit(endpoint.url)
+            names = sorted({key for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
+            route = (parts.netloc, parts.path or "/")
             for left, right in combinations(names, 2):
                 key = (left, right)
                 item = pairs.get(key)
                 if item is None:
                     item = ParameterPairHistory(left=left, right=right)
                     pairs[key] = item
-                item.add_endpoint(endpoint)
+                item.add_endpoint(endpoint, route=route)
 
         return [
             {
@@ -222,7 +229,7 @@ class DomainHistory:
             if item is None:
                 item = PathTopology(host=host, path=path)
                 groups[key] = item
-            item.add_endpoint(endpoint)
+            item.add_endpoint(endpoint, parts=parts)
 
         records: list[dict] = []
         for key in sorted(groups):
@@ -362,6 +369,7 @@ class DomainHistory:
         urls: Counter[str] = Counter()
         new_urls: Counter[str] = Counter()
         params_by_period: dict[str, set[str]] = {}
+        params_first_seen: dict[str, str | None] = {}
 
         for endpoint in self.endpoints.values():
             endpoint_periods = {period(month) for month in endpoint.capture_months}
@@ -371,14 +379,16 @@ class DomainHistory:
             for bucket in endpoint_periods:
                 urls[bucket] += 1
                 params_by_period.setdefault(bucket, set()).update(names)
+            for name in names:
+                params_first_seen[name] = _min_ts(params_first_seen.get(name), endpoint.first_seen)
 
             if endpoint.first_seen and len(endpoint.first_seen) >= 6:
                 new_urls[period(endpoint.first_seen[:6])] += 1
 
         new_params: Counter[str] = Counter()
-        for item in self.parameters().values():
-            if item.first_seen and len(item.first_seen) >= 6:
-                new_params[period(item.first_seen[:6])] += 1
+        for first_seen in params_first_seen.values():
+            if first_seen and len(first_seen) >= 6:
+                new_params[period(first_seen[:6])] += 1
 
         periods = sorted(
             set(captures) | set(urls) | set(new_urls) | set(params_by_period) | set(new_params)
@@ -439,10 +449,7 @@ async def _process_domain(
             if on_progress and history.fetched % _PROGRESS_EVERY == 0:
                 on_progress(domain, history.fetched, history.accepted)
 
-            if is_boring(capture.original, cfg.filters):
-                continue
-
-            canonical = canonicalize_url(capture.original, cfg.normalize)
+            canonical = filter_and_canonicalize(capture.original, cfg.filters, cfg.normalize)
             if canonical is None:
                 continue
 
@@ -781,28 +788,135 @@ def format_record(record: dict, fmt: OutputFormat) -> str:
 
 
 def analysis_path(outdir: Path, domain: str, mode: AnalysisMode, fmt: OutputFormat) -> Path:
-    safe_domain = quote(domain, safe=".-_")
-    extension = "jsonl" if fmt == "jsonl" else "txt"
-    return outdir / f"{safe_domain}.{mode}.{extension}"
+    return result_path(outdir, domain, "jsonl" if fmt == "jsonl" else "txt", mode=mode)
 
 
-def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode) -> None:
-    if not cfg.write_files:
-        return
-    cfg.outdir.mkdir(parents=True, exist_ok=True)
+def _analysis_batches(
+    result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode
+) -> Iterator[tuple[str, list[dict]]]:
     stats_by_domain = {item.domain: item for item in result.stats}
     for domain in cfg.domains:
         history = result.analyses.get(domain)
         if history is None:
             continue
         stats = stats_by_domain.get(domain)
-        with open_outfile(analysis_path(cfg.outdir, domain, mode, cfg.out_format)) as fh:
-            for record in records_for(
+        yield (
+            domain,
+            records_for(
                 history,
                 mode,
                 timeline_granularity=cfg.timeline_granularity,
                 compare_periods=cfg.compare_periods,
                 report_complete=stats.complete if stats else None,
                 report_bounded=cfg.max_results > 0,
-            ):
-                fh.write(format_record(record, cfg.out_format) + "\n")
+            ),
+        )
+
+
+def _write_analysis_batch(
+    cfg: RunConfig, mode: AnalysisMode, domain: str, records: list[dict]
+) -> None:
+    with open_outfile(analysis_path(cfg.outdir, domain, mode, cfg.out_format)) as fh:
+        for record in records:
+            fh.write(format_record(record, cfg.out_format) + "\n")
+
+
+def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode) -> None:
+    if not cfg.write_files:
+        return
+    cfg.outdir.mkdir(parents=True, exist_ok=True)
+    for domain, records in _analysis_batches(result, cfg, mode):
+        _write_analysis_batch(cfg, mode, domain, records)
+        # Release this domain before records_for allocates the next batch.
+        del records
+
+
+def iter_analysis_output(
+    result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode, *, display: bool = True
+) -> Generator[dict, None, None]:
+    """Write all files before display, reusing expensive aggregations.
+
+    A single domain needs no temporary storage. For multiple domains, spool
+    expensive analyses to bound memory; rebuild the cheap history projection.
+    A closed stdout/browser must not prevent later files from being written.
+    Unavailable temporary storage falls back to regeneration.
+    """
+    if not display:
+        write_analysis_files(result, cfg, mode)
+        return
+    if not cfg.write_files:
+        for _, records in _analysis_batches(result, cfg, mode):
+            yield from records
+            del records
+        return
+
+    # One domain already fits in the records_for list: no spool or second pass.
+    if len(cfg.domains) == 1:
+        cfg.outdir.mkdir(parents=True, exist_ok=True)
+        for domain, records in _analysis_batches(result, cfg, mode):
+            _write_analysis_batch(cfg, mode, domain, records)
+            yield from records
+        return
+
+    # History only sorts/projects endpoints. JSON encoding + decoding a spool
+    # costs more than rebuilding those records, especially with TXT output.
+    if mode == "history":
+        write_analysis_files(result, cfg, mode)
+        for _, records in _analysis_batches(result, cfg, mode):
+            yield from records
+            del records
+        return
+
+    cfg.outdir.mkdir(parents=True, exist_ok=True)
+    storage = ExitStack()
+    try:
+        spool = storage.enter_context(TemporaryFile(mode="w+t", encoding="utf-8", newline="\n"))
+    except OSError:
+        spool = None
+    failed = False
+    displayed = 0
+    try:
+        for domain, records in _analysis_batches(result, cfg, mode):
+            # Final-file failures must propagate; only temporary I/O is optional.
+            _write_analysis_batch(cfg, mode, domain, records)
+            if spool is not None and not failed:
+                for record in records:
+                    line = json.dumps(record, ensure_ascii=False) + "\n"
+                    try:
+                        spool.write(line)
+                    except OSError:
+                        failed = True
+                        # Reclaim shared disk space before writing later files.
+                        with suppress(OSError):
+                            storage.close()
+                        break
+            del records
+        if spool is not None and not failed:
+            try:
+                spool.seek(0)  # Also flushes buffered writes before replay.
+            except OSError:
+                failed = True
+            while not failed:
+                try:
+                    line = spool.readline()
+                except OSError:
+                    break
+                if not line:
+                    return
+                # Keep the yield outside the I/O handler: consumer errors are not
+                # storage failures and must never trigger replay.
+                yield json.loads(line)
+                displayed += 1
+    finally:
+        # A failed buffered write may fail again on close. Final files are already
+        # authoritative; ExitStack still attempts to release the temporary handle.
+        with suppress(OSError):
+            storage.close()
+
+    # No temporary storage, or a failed replay: regenerate only display records.
+    # Skip any prefix already delivered so a late read failure cannot duplicate it.
+    for _, records in _analysis_batches(result, cfg, mode):
+        skip = min(displayed, len(records))
+        displayed -= skip
+        yield from islice(records, skip, None)
+        del records
