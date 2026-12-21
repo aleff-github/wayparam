@@ -886,3 +886,47 @@ def test_server_error_reporting_distinguishes_disconnects(error, unexpected, cap
     else:
         assert stderr == ""
         assert "went away" in caplog.text
+
+
+# ---- page layout -----------------------------------------------------------
+
+
+def _css_block(css: str, selector: str) -> str:
+    start = css.index(selector)
+    return css[css.index("{", start) + 1 : css.index("}", start)]
+
+
+def _split_media(css: str, query: str) -> tuple[str, str]:
+    """Return (the body of an @media block, the stylesheet without it)."""
+    start = css.index(query)
+    depth, i = 0, css.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(css[i], 0)
+        if depth == 0:
+            return css[css.index("{", start) + 1 : i], css[:start] + css[i + 1 :]
+        i += 1
+
+
+def test_side_by_side_layout_keeps_results_and_stop_on_screen():
+    """The form is taller than most windows and Start sits at its bottom.
+
+    If the page grows with its content, pressing Start leaves the results
+    pane, and the Stop button above it, scrolled out of view. Checked in
+    Chrome at 1280x900, 1920x1040 and 1280x600: with these rules the page
+    stays at viewport height and each column scrolls on its own.
+    """
+    html = (Path(__file__).parents[1] / "src/wayparam/gui/index.html").read_text("utf-8")
+    css = html[html.index("<style>") : html.index("</style>")]
+
+    # One-column below the breakpoint, bounded two-column layout above it.
+    assert "@media (max-width: 800px)" in css
+    wide, base = _split_media(css, "@media (min-width: 801px)")
+    assert "height: 100vh" in _css_block(wide, "body")
+    main = _css_block(wide, "main")
+    assert "min-height: 0" in main
+    assert "grid-template-rows: minmax(0, 1fr)" in main
+    assert "min-height: 0" in _css_block(wide, "#results")
+
+    # Both columns can scroll internally once they are bounded.
+    assert "overflow-y: auto" in _css_block(base, "form {")
+    assert "overflow: auto" in _css_block(base, "#results {")

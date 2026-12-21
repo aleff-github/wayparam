@@ -19,6 +19,14 @@
   h1 span { color: var(--muted); font-weight: 400; }
   main { display: grid; grid-template-columns: 340px 1fr; gap: 0; min-height: calc(100vh - 58px); }
   @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  /* Side by side, the form is taller than most windows. Bound the page to the
+     viewport and let each column scroll on its own, so pressing Start at the
+     bottom of the form does not leave the results and Stop scrolled out of view. */
+  @media (min-width: 801px) {
+    body { display: flex; flex-direction: column; height: 100vh; }
+    main { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+    #results { min-height: 0; }
+  }
   form { padding: 18px 20px; border-right: 1px solid var(--line); overflow-y: auto; }
   fieldset { border: 0; padding: 0; margin: 0 0 18px; }
   legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em;

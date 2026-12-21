@@ -19,7 +19,8 @@ Compare snapshots as parsed JSON objects. The snapshot fixes acquisition time to
 in stderr. No URL, record, metadata field, count, event ordering, output filename, or
 pagination query is removed. It exercises 2,016 normalization/filter option combinations,
 102 CLI combinations and 34 GUI handler combinations; the GUI uses the real chunked event
-writer with an in-memory socket sink, not a browser renderer. All archive responses are
+writer with an in-memory socket sink, not a browser renderer (see *Browser GUI
+check* below for that). All archive responses are
 provided by `httpx.MockTransport`. The repository tests additionally exercise loopback HTTP,
 errors, retries, bounded runs, provenance and source summaries.
 
@@ -67,3 +68,33 @@ Report medians plus min/max or IQR across all three samples; raw data retains ev
 Short sub-millisecond cases and small percentage differences are noise-sensitive. The
 separate exploratory spool probe used one domain for its `dual-*` names before the final
 harness was expanded to two domains; it must not be pooled with the final campaign.
+
+## Browser GUI check
+
+`gui/` drives the real web UI in a headless Chromium-family browser through Playwright. It
+is a development tool only: install `playwright` in a separate environment next to the
+checkout (`pip install -e /path/to/checkout playwright`); it is not a project dependency.
+Set `CHROME` to a local Chrome/Chromium executable, or run `playwright install chromium`.
+
+`serve_offline.py RUN_DIR` starts the unmodified GUI server on 127.0.0.1 with a fresh random
+token and its usual `Host` checks, and replaces only the archive transport with
+`httpx.MockTransport`: no request can reach Wayback or Common Crawl. It writes the
+authenticated URL to `RUN_DIR/url.txt` (mode 0600), the server log and every simulated
+archive request. Synthetic targets: `example.com` and `example.org` (small distinct capture
+sets), `slow.example.test` (block pages streamed over about 48 s, for Stop and tab-close
+checks), `error.example.test` (connection failure) and `many.example.test` (500 URLs).
+
+```sh
+python benchmarks/pr34/gui/serve_offline.py /path/to/run &   # stop with SIGINT/SIGTERM
+CHROME=/usr/bin/google-chrome python benchmarks/pr34/gui/gui_check.py /path/to/run
+CHROME=/usr/bin/google-chrome python benchmarks/pr34/gui/layout_check.py /path/to/run final
+```
+
+`gui_check.py` fills the form and checks TXT/JSONL searches, history and evidence-report
+analysis on two domains, displayed records against saved files, Download and Copy, loading,
+completion and error states, Stop during a long search, closing the tab during a run (also
+during a multi-domain report with files), a new search after each interruption, invalid and
+out-of-range input with recovery, the token guard and the browser console. `layout_check.py`
+measures, at four viewport sizes, whether the results pane and Stop are on screen after Start.
+Both save screenshots and JSON observations under the run directory and exit non-zero on any
+failed check. Inspect the screenshots as well: the DOM checks alone do not show layout.
