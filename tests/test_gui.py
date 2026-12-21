@@ -16,7 +16,13 @@ import pytest
 
 from wayparam.analysis import DomainHistory, HistoryRunResult
 from wayparam.core import DomainStats, RunResult
-from wayparam.gui.server import Rejected, config_from_request, is_client_gone, serve
+from wayparam.gui.server import (
+    _INDEX,
+    Rejected,
+    config_from_request,
+    is_client_gone,
+    serve,
+)
 from wayparam.output import UrlRecord
 from wayparam.source_analysis import SourceSummary, SourceSummaryRunResult
 from wayparam.wayback import CaptureRecord
@@ -859,3 +865,75 @@ def test_provenance_stream_exposes_source_and_timestamp(server, monkeypatch):
     assert url_event["source"] == "commoncrawl"
     assert url_event["fetched_at"] == "2026-09-21T12:34:56+00:00"
     assert events[0]["provenance"] is True
+
+
+@pytest.mark.parametrize(
+    "error,unexpected",
+    [
+        (BrokenPipeError("closed viewer"), False),
+        (ConnectionResetError("closed viewer"), False),
+        (TimeoutError("idle viewer"), False),
+        (ValueError("unexpected handler failure"), True),
+    ],
+)
+def test_server_error_reporting_distinguishes_disconnects(error, unexpected, capsys, caplog):
+    from wayparam.gui.server import Server
+
+    caplog.set_level("DEBUG", logger="wayparam.gui")
+    server = object.__new__(Server)
+    try:
+        raise error
+    except Exception:
+        server.handle_error(None, ("127.0.0.1", 12345))
+    stderr = capsys.readouterr().err
+    if unexpected:
+        assert "ValueError: unexpected handler failure" in stderr
+        assert "went away" not in caplog.text
+    else:
+        assert stderr == ""
+        assert "went away" in caplog.text
+
+
+# ---- page layout -----------------------------------------------------------
+
+
+def _css_block(css: str, selector: str) -> str:
+    start = css.index(selector)
+    return css[css.index("{", start) + 1 : css.index("}", start)]
+
+
+def _split_media(css: str, query: str) -> tuple[str, str]:
+    """Return (the body of an @media block, the stylesheet without it)."""
+    start = css.index(query)
+    depth, i = 0, css.index("{", start)
+    while True:
+        depth += {"{": 1, "}": -1}.get(css[i], 0)
+        if depth == 0:
+            return css[css.index("{", start) + 1 : i], css[:start] + css[i + 1 :]
+        i += 1
+
+
+def test_side_by_side_layout_keeps_results_and_stop_on_screen():
+    """The form is taller than most windows and Start sits at its bottom.
+
+    If the page grows with its content, pressing Start leaves the results
+    pane, and the Stop button above it, scrolled out of view. Checked in
+    Chrome at 1280x900, 1920x1040 and 1280x600: with these rules the page
+    stays at viewport height and each column scrolls on its own.
+    """
+    # The page the server actually serves: an installed package has no src/ tree.
+    html = _INDEX.read_text("utf-8")
+    css = html[html.index("<style>") : html.index("</style>")]
+
+    # One-column below the breakpoint, bounded two-column layout above it.
+    assert "@media (max-width: 800px)" in css
+    wide, base = _split_media(css, "@media (min-width: 801px)")
+    assert "height: 100vh" in _css_block(wide, "body")
+    main = _css_block(wide, "main")
+    assert "min-height: 0" in main
+    assert "grid-template-rows: minmax(0, 1fr)" in main
+    assert "min-height: 0" in _css_block(wide, "#results")
+
+    # Both columns can scroll internally once they are bounded.
+    assert "overflow-y: auto" in _css_block(base, "form {")
+    assert "overflow: auto" in _css_block(base, "#results {")

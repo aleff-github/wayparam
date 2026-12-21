@@ -77,7 +77,7 @@ async def iter_lines(
             ) as resp:
                 last_status = resp.status_code
 
-                if resp.status_code in (empty_statuses or set()):
+                if empty_statuses and resp.status_code in empty_statuses:
                     return
 
                 if resp.status_code in (429, 503):
@@ -140,7 +140,7 @@ async def get_text(
             resp = await client.get(url, params=query, headers=headers, timeout=config.timeout_s)
 
             last_status = resp.status_code
-            if resp.status_code in (empty_statuses or set()):
+            if empty_statuses and resp.status_code in empty_statuses:
                 return ""
             if resp.status_code in (429, 503):
                 if attempt >= config.retries:

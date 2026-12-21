@@ -16,14 +16,12 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote
 
 import httpx
 
 from .config import RunConfig
-from .filters import is_boring
-from .normalize import canonicalize_url
-from .output import UrlRecord, now_utc_iso, open_outfile, write_record
+from .filters import filter_and_canonicalize
+from .output import UrlRecord, now_utc_iso, open_outfile, result_path, write_record
 from .providers import UrlProvider, build_providers
 
 log = logging.getLogger("wayparam")
@@ -122,8 +120,7 @@ def _outfile_for(outdir: Path, domain: str, out_format: str) -> Path:
     # A target may include a port or a bracketed IPv6 literal. Characters such
     # as ":" are legal in POSIX filenames but not on Windows, so encode only
     # the filename-unsafe parts while keeping ordinary domains readable.
-    safe_domain = quote(domain, safe=".-_")
-    return outdir / f"{safe_domain}.{'jsonl' if out_format == 'jsonl' else 'txt'}"
+    return result_path(outdir, domain, "jsonl" if out_format == "jsonl" else "txt")
 
 
 async def _process_domain(
@@ -168,10 +165,7 @@ async def _process_domain(
 
                     # Filter before canonicalizing: most archived URLs are static
                     # assets, so the early exit is what keeps the common path cheap.
-                    if is_boring(item.original, cfg.filters):
-                        continue
-
-                    canon = canonicalize_url(item.original, cfg.normalize)
+                    canon = filter_and_canonicalize(item.original, cfg.filters, cfg.normalize)
                     if canon is None:
                         continue
 
