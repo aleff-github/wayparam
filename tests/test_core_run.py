@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """End-to-end tests for core.run over a mocked CDX endpoint (no network)."""
 

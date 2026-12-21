@@ -1,19 +1,23 @@
 # License
 
-wayparam is intended to be released under the **GNU General Public License v3 (GPLv3)** (recommended: `GPL-3.0-or-later`).
+wayparam is free software released under the **GNU General Public License,
+version 3 only** (SPDX: `GPL-3.0-only`). The full text is in `LICENSE`.
 
 ## Inspiration notice
 
 This project is **inspired by ParamSpider**: it targets the same high-level objective (collect archived URLs from Wayback/CDX, filter noise, and focus on parameterized endpoints), but it is a rewrite with a different internal architecture.
 
-## Make the repository consistent
+## Keep the repository consistent
 
-When publishing under GPLv3, ensure:
-- `LICENSE` contains the GPLv3 text (or references a `COPYING` file with the full text)
-- `pyproject.toml` matches the chosen SPDX form (`GPL-3.0-or-later` or `GPL-3.0-only`)
-- README and manpage mention GPLv3
-- source files include SPDX headers (recommended):
-  - `# SPDX-License-Identifier: GPL-3.0-or-later`
+Every place that states the license uses the same form:
+- `LICENSE` contains the GPLv3 text
+- `pyproject.toml`: `license = {text = "GPL-3.0-only"}`
+- `snap/snapcraft.yaml`: `license: GPL-3.0-only`
+- `debian/copyright`: `License: GPL-3.0-only`
+- README and manpage say "version 3 only"
+- every source file starts with `# SPDX-License-Identifier: GPL-3.0-only`
+
+`GPL-3.0` without a suffix is a deprecated SPDX identifier; do not use it.
 
 ## Third-party notices
 
