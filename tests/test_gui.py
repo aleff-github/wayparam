@@ -16,7 +16,13 @@ import pytest
 
 from wayparam.analysis import DomainHistory, HistoryRunResult
 from wayparam.core import DomainStats, RunResult
-from wayparam.gui.server import Rejected, config_from_request, is_client_gone, serve
+from wayparam.gui.server import (
+    _INDEX,
+    Rejected,
+    config_from_request,
+    is_client_gone,
+    serve,
+)
 from wayparam.output import UrlRecord
 from wayparam.source_analysis import SourceSummary, SourceSummaryRunResult
 from wayparam.wayback import CaptureRecord
@@ -915,7 +921,8 @@ def test_side_by_side_layout_keeps_results_and_stop_on_screen():
     Chrome at 1280x900, 1920x1040 and 1280x600: with these rules the page
     stays at viewport height and each column scrolls on its own.
     """
-    html = (Path(__file__).parents[1] / "src/wayparam/gui/index.html").read_text("utf-8")
+    # The page the server actually serves: an installed package has no src/ tree.
+    html = _INDEX.read_text("utf-8")
     css = html[html.index("<style>") : html.index("</style>")]
 
     # One-column below the breakpoint, bounded two-column layout above it.
