@@ -1,3 +1,14 @@
+wayparam (1.0.1-1) noble; urgency=medium
+
+  * New upstream bugfix and performance release.
+  * Speed up timeline, summary, evidence-report and JSONL output on large
+    runs without changing output formats; multi-domain analyses no longer
+    build every record twice.
+  * Keep the web UI results pane and Stop button on screen after Start.
+  * Fall back to defaults for non-finite web UI numeric settings.
+
+ -- Aleff <alessandro.greco.1@protonmail.com>  Mon, 21 Dec 2026 17:30:00 +0100
+
 wayparam (1.0.0-1) noble; urgency=medium
 
   * New upstream major release.
