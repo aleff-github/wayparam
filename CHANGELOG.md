@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.2
+- Clarified the license as GNU GPL version 3 only (`GPL-3.0-only`) everywhere it is stated: SPDX headers, package metadata, README, manpage and Debian copyright. Earlier releases mixed the deprecated `GPL-3.0` identifier with an "or any later version" notice; the license text itself is unchanged
+
 ## 1.0.1
 - Faster historical analysis and output on large runs, with unchanged TXT/JSONL output: multi-domain analyses that are both saved and displayed no longer build their expensive records twice, and completed domains are released before the next is built. In offline benchmarks at one million URLs, timeline analysis and two-domain summary and evidence-report runs took about half the time, and JSONL output about a third less
 - Web UI: in the side-by-side layout the results pane and Stop button stay on screen after pressing Start, and the form and results scroll independently

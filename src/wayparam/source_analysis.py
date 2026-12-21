@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """Provider-neutral overlap intelligence for multi-source archive runs."""
 

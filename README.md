@@ -433,7 +433,7 @@ The test suite includes **httpx-level integration tests** using `httpx.MockTrans
 
 ## License
 
-wayparam is **free software** released under the **GNU General Public License v3 (GPLv3)**.
+wayparam is **free software** released under the **GNU General Public License, version 3 only (`GPL-3.0-only`)**.
 See the `LICENSE` file for details.
 
 ---

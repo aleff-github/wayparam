@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """Entry point for the wayparam web UI (`wayparam-gui`)."""
 

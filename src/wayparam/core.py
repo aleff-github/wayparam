@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0
+# SPDX-License-Identifier: GPL-3.0-only
 
 """Orchestration: fetch, filter, normalize and emit URLs for a set of domains.
 
