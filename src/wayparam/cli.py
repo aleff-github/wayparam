@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import logging
 import math
 import os
@@ -21,10 +22,12 @@ from .analysis import (
 )
 from .config import AnalysisMode, RunConfig, build_filter_options, validate_compare_periods
 from .core import RunResult, run
-from .http import HttpConfig
+from .diagnostics import WAYBACK_DEFAULT_RPS, WAYBACK_MAX_RPS, explanations
+from .http import HttpConfig, validate_proxy, validate_user_agent
 from .io import normalize_domain, read_domains
 from .normalize import NormalizeOptions
 from .output import UrlRecord, print_hint_stderr, print_record_stdout
+from .privileges import PrivilegeError, drop_privileges
 from .providers import CommonCrawlOptions, SourceName, parse_source_names
 from .source_analysis import (
     SourceSummaryRunResult,
@@ -254,9 +257,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--block-size",
         type=_positive_int,
-        default=100,
-        help="CDX index blocks per request in block mode (default: 100). Larger means "
-        "fewer but slower and heavier responses.",
+        default=CdxOptions.block_size,
+        help="CDX index blocks per request in block mode (default: 9, the most that Internet "
+        "Archive recommends). Larger means fewer but slower and heavier responses.",
     )
     p.add_argument(
         "--max-results",
@@ -343,14 +346,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--rps",
         type=_nonnegative_float,
-        default=0.0,
-        help="Global requests-per-second to Wayback (0 = unlimited).",
+        default=WAYBACK_DEFAULT_RPS,
+        help="Requests per second to Wayback, for the whole run (default: 0.4, that is 24 per "
+        "minute). Wayback blocks addresses that exceed about 30 per minute. 0 = no limit.",
     )
     p.add_argument(
         "--timeout",
         type=_positive_float,
-        default=30.0,
-        help="HTTP timeout seconds (default: 30).",
+        default=HttpConfig.timeout_s,
+        help="HTTP timeout seconds (default: 65, as the archive itself gives up after 60).",
     )
     p.add_argument("--retries", type=_nonnegative_int, default=4, help="HTTP retries (default: 4).")
     p.add_argument("--proxy", default=None, help="HTTP proxy URL (e.g. http://127.0.0.1:8080).")
@@ -410,16 +414,6 @@ def _make_progress(quiet: bool) -> _ProgressLine | None:
     return _ProgressLine()
 
 
-def _maybe_print_wayback_vpn_hint(exc: Exception) -> None:
-    msg = str(exc)
-    if "web.archive.org/cdx/search/cdx" in msg and "failed after retries" in msg.lower():
-        print_hint_stderr(
-            "Hint: Requests to the Wayback CDX API failed after multiple retries. "
-            "This is often caused by a VPN/proxy exit node being blocked or rate-limited by web.archive.org. "
-            "Try disconnecting your VPN/proxy (or switching to a different VPN server), then re-run the same command."
-        )
-
-
 def build_config(args: argparse.Namespace) -> RunConfig:
     """Translate parsed CLI arguments into a frontend-independent RunConfig."""
     if args.domain:
@@ -434,11 +428,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
         if raw_compare_periods
         else None
     )
-    analysis_mode: AnalysisMode | None
-    if args.changes:
-        analysis_mode = "changes"
-    else:
-        analysis_mode = args.analysis
+    analysis_mode: AnalysisMode | None = "changes" if args.changes else args.analysis
 
     return RunConfig(
         domains=domains,
@@ -451,14 +441,14 @@ def build_config(args: argparse.Namespace) -> RunConfig:
         compare_periods=compare_periods,
         provenance=args.provenance,
         source_summary=args.source_summary,
-        max_results=max(0, args.max_results),
+        max_results=args.max_results,
         concurrency=args.concurrency,
         rps=args.rps,
         http=HttpConfig(
             timeout_s=args.timeout,
             retries=args.retries,
-            user_agent=args.user_agent,
-            proxy=args.proxy,
+            user_agent=validate_user_agent(args.user_agent),
+            proxy=validate_proxy(args.proxy),
         ),
         cdx=CdxOptions(
             include_subdomains=args.include_subdomains,
@@ -468,7 +458,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
             limit=args.limit,
             filters=args.filter,
             pagination=args.pagination,
-            block_size=max(1, args.block_size),
+            block_size=args.block_size,
         ),
         commoncrawl=CommonCrawlOptions(
             indexes=_cc_indexes(args.cc_index),
@@ -490,14 +480,15 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     )
 
 
-def _report(
-    result: RunResult | HistoryRunResult | SourceSummaryRunResult,
-    cfg: RunConfig,
-    show_stats: bool,
-) -> int:
+def _report(result: RunResult | HistoryRunResult | SourceSummaryRunResult, show_stats: bool) -> int:
     for domain, exc in result.errors:
         log.error("%s: %s", domain, exc)
-        _maybe_print_wayback_vpn_hint(exc)
+    for text in explanations(result.errors):
+        print_hint_stderr(f"\n{text}")
+    if result.errors:
+        failed = list(dict.fromkeys(domain for domain, _ in result.errors))
+        names = ", ".join(failed[:10]) + (f" and {len(failed) - 10} more" if failed[10:] else "")
+        print_hint_stderr(f"\nResults are missing or incomplete for: {names}")
 
     if show_stats:
         for st in result.stats:
@@ -509,8 +500,28 @@ def _report(
     return 0 if result.ok else 2
 
 
+def _make_stdout_unicode_safe() -> None:
+    """Archived URLs may hold any character; the locale must not stop a run.
+
+    Redirected output is UTF-8 like the result files, where Windows would pick
+    a legacy code page. A terminal keeps its encoding and gets escapes instead.
+    """
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        if sys.stdout.isatty():
+            sys.stdout.reconfigure(errors="backslashreplace")
+        else:
+            sys.stdout.reconfigure(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
+    if argv is None:
+        # Started as a command, as opposed to called from someone's process.
+        try:
+            drop_privileges()
+        except PrivilegeError as exc:
+            parser.error(str(exc))
+        _make_stdout_unicode_safe()
     args = parser.parse_args(argv)
 
     if args.no_files and not args.stdout:
@@ -551,6 +562,11 @@ def main(argv: list[str] | None = None) -> int:
     if cfg.source_summary and len(cfg.sources) < 2:
         parser.error("--source-summary requires at least two archive sources")
 
+    if "wayback" in cfg.sources and not 0 < cfg.rps <= WAYBACK_MAX_RPS:
+        log.warning(
+            "Wayback allows about 30 requests per minute (--rps 0.5) for each IP address. "
+            "Exceeding that can get yours blocked for an hour or more."
+        )
     if "commoncrawl" in cfg.sources and cfg.http.proxy:
         log.warning(
             "Common Crawl advises against proxy networks for its public index API; "
@@ -580,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                     summary = source_result.summaries.get(domain)
                     if summary is not None:
                         print(format_source_summary(summary, cfg.out_format), flush=True)
-            return _report(source_result, cfg, args.stats)
+            return _report(source_result, args.stats)
 
         if cfg.analysis:
             history_result = asyncio.run(run_history(cfg, on_progress=progress))
@@ -590,16 +606,20 @@ def main(argv: list[str] | None = None) -> int:
             with closing(
                 iter_analysis_output(history_result, cfg, cfg.analysis, display=args.stdout)
             ) as records:
+                # Everything is computed by now, so there is nothing to stream:
+                # let stdout buffer instead of issuing one write per record.
                 for record in records:
-                    print(format_record(record, cfg.out_format), flush=True)
-            return _report(history_result, cfg, args.stats)
+                    print(format_record(record, cfg.out_format))
+            if args.stdout:
+                sys.stdout.flush()
+            return _report(history_result, args.stats)
 
         url_result = asyncio.run(run(cfg, on_record=on_record, on_progress=progress))
         # Erase the status line before anything else writes to stderr, or the
         # report lands on the same line as the last progress update.
         if progress:
             progress.clear()
-        return _report(url_result, cfg, args.stats)
+        return _report(url_result, args.stats)
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
@@ -616,6 +636,13 @@ def main(argv: list[str] | None = None) -> int:
             # to silence, and nothing to fail over.
             pass
         return 141
+    except OSError as exc:
+        # An unwritable --outdir or a full disk. Archive failures never get
+        # here: they are collected per domain.
+        if progress:
+            progress.clear()
+        log.error("cannot write the results: %s", exc)
+        return 2
     finally:
         # However main() leaves, the terminal must not keep a half-drawn line.
         if progress:

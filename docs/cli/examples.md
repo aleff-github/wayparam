@@ -59,10 +59,18 @@ wayparam -d example.com --exclude-path-regex "^/static/" --exclude-path-regex "^
 
 ---
 
-## Being polite to Wayback (recommended)
+## Many domains
 
 ```bash
-wayparam -l domains.txt --rps 1 --concurrency 2
+wayparam -l domains.txt
+```
+
+Wayback allows about 30 requests per minute for each IP address. One run stays
+below that by itself; a shell loop that starts wayparam once per domain does not.
+If you share the address with other tools or people, go slower:
+
+```bash
+wayparam -l domains.txt --rps 0.2
 ```
 
 ---

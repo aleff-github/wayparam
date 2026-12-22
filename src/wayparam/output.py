@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import stat
 import sys
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal, TextIO
 from urllib.parse import quote
+
+from .textsafe import escape_controls, escape_json_controls
 
 OutputFormat = Literal["txt", "jsonl"]
 
@@ -21,37 +28,80 @@ class UrlRecord:
     fetched_at: str | None = None
 
 
+@lru_cache(maxsize=1)
+def _utc_iso(second: int) -> str:
+    return datetime.fromtimestamp(second, timezone.utc).isoformat(timespec="seconds")
+
+
 def now_utc_iso() -> str:
     """UTC timestamp suitable for logs/JSONL (seconds precision)."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # Called once per record, while the answer changes once per second.
+    return _utc_iso(int(time.time()))
 
 
 def result_path(outdir: Path, domain: str, fmt: OutputFormat, *, mode: str | None = None) -> Path:
-    """Keep filename escaping identical for all output modes."""
+    """Keep filename escaping identical for all output modes.
+
+    A target may include a port or a bracketed IPv6 literal. Characters such as
+    ":" are legal in POSIX filenames but not on Windows, so only the unsafe
+    parts are encoded and ordinary domains stay readable.
+    """
     safe_domain = quote(domain, safe=".-_")
     suffix = f".{mode}" if mode is not None else ""
     return outdir / f"{safe_domain}{suffix}.{fmt}"
 
 
+def _open_untrapped(path: str, flags: int) -> int:
+    """Open a result file for writing, but only if it is what it looks like.
+
+    The output directory may be writable by others, and result names are
+    predictable. A link planted there would redirect the write to any file this
+    process may modify, so nothing is truncated before the opened file is known
+    to be a regular one with no other name.
+    """
+    flags &= ~os.O_TRUNC
+    # O_NONBLOCK: a planted FIFO must fail instead of hanging the run.
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if os.path.islink(path):  # a clear message, and platforms without O_NOFOLLOW
+        raise OSError(errno.ELOOP, "refusing to write through a symbolic link", path)
+    fd = os.open(path, flags, 0o666)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "refusing to write to a special file", path)
+        if info.st_nlink > 1:
+            raise OSError(errno.EMLINK, "refusing to write to a hard-linked file", path)
+        os.ftruncate(fd, 0)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def open_outfile(path: Path) -> TextIO:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return path.open("w", encoding="utf-8", newline="\n")
+    return open(path, "w", encoding="utf-8", newline="\n", opener=_open_untrapped)
+
+
+def json_line(record: dict, *, compact: bool = False) -> str:
+    """Serialize one JSONL record that is safe to print to a terminal."""
+    separators = (",", ":") if compact else None
+    return escape_json_controls(json.dumps(record, ensure_ascii=False, separators=separators))
 
 
 def _record_line(rec: UrlRecord, fmt: OutputFormat) -> str:
     if fmt == "txt":
-        return rec.url
+        return escape_controls(rec.url)
     if type(rec) is not UrlRecord:
         # Preserve the public writers' support for extended dataclass records.
-        return json.dumps(asdict(rec), ensure_ascii=False)
-    return json.dumps(
+        return json_line(asdict(rec))
+    return json_line(
         {
             "domain": rec.domain,
             "url": rec.url,
             "source": rec.source,
             "fetched_at": rec.fetched_at,
-        },
-        ensure_ascii=False,
+        }
     )
 
 

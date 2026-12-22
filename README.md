@@ -102,12 +102,14 @@ sudo apt install wayparam-gui      # separate package; pulls in wayparam
 wayparam-gui                       # or: snap run wayparam.gui
 ```
 
-It prints a URL containing a one-time token and opens it in your browser:
+It prints a URL containing a per-run token and opens the page in your browser
+(without putting the token in the process list, which other users can read):
 
 ```
 wayparam UI: http://127.0.0.1:8765/?t=<token>
 ```
 
+On Linux it also refuses connections from other users of the same machine.
 It binds to **loopback only** (127.0.0.1 by default), requires that token on
 every request, and rejects unexpected `Host` headers — it performs outbound requests on behalf of
 whoever can reach it, so it is deliberately not reachable from the network. To
@@ -164,10 +166,10 @@ wayparam -d example.com --stdout --no-files
 wayparam -d example.com --stdout --no-files --format jsonl
 ```
 
-### 5) Include subdomains + be polite to Wayback
+### 5) Include subdomains, at half the default request rate
 
 ```bash
-wayparam -d example.com --include-subdomains --rps 1 --concurrency 2
+wayparam -d example.com --include-subdomains --rps 0.2
 ```
 
 ### 6) Customize filtering (extensions + path regex)
@@ -350,7 +352,7 @@ See [Archive sources](docs/sources.md) for provider behavior and caveats.
   default `auto` is **lossless**: the CDX `resumeKey` walk drops one URL at each
   page boundary while `collapse` is on, so wayparam probes with one request and
   switches to the block API only when the result actually spans pages.
-* `--block-size 100` (CDX index blocks per request in block mode)
+* `--block-size 9` (CDX index blocks per request in block mode)
 
 ### Historical analysis
 
@@ -384,27 +386,28 @@ These views are mutually exclusive. In historical modes, `--max-results` caps ac
 
 * `--max-results 500` (global cap on emitted URLs; `--limit` / `--page-size` only control the CDX page size)
 * `--concurrency 8`
-* `--rps 1` (recommended when using VPNs / noisy networks)
-* `--timeout 30`
+* `--rps 0.4` (requests per second to Wayback; the default stays under its limit of about 30 per minute)
+* `--timeout 65`
 * `--retries 4`
 * `--proxy http://127.0.0.1:8080`
 
 ---
 
-## Troubleshooting: VPN / Proxy issues (Wayback CDX)
+## Troubleshooting: when the archive does not answer
 
-If you see errors like “failed after retries” against the CDX endpoint, it often means:
+wayparam prints a hint with the likely cause and what to do. In short, for Wayback:
 
-* the VPN/proxy exit node is **blocked** or **rate-limited** by Wayback
-* your VPN does TLS filtering or networking policies that break automated requests
+| You see | It means | Do |
+|---|---|---|
+| `status=429` | you, or others behind the same IP/VPN, exceed about 30 requests per minute | wait a few minutes; keep `--rps` at 0.4 or lower |
+| `status=503` | the Internet Archive is overloaded or offline: **not** a block | try later, or `--source commoncrawl` |
+| `status=504`, `ReadTimeout` | the query is too slow to serve | narrow it with `--from` / `--to` |
+| `ConnectTimeout`, `ConnectError` | no connection: network, blocked VPN exit, or a firewall block after ignored 429s (one hour, doubling) | check in a browser; wait before retrying |
+| `status=403` | the address is refused, or the site is excluded from the archive | try without VPN/proxy |
 
-Try:
-
-* disconnecting VPN/proxy and rerunning
-* switching to a different VPN server
-* lowering `--concurrency` and setting `--rps 1`
-
-wayparam will print a **human-readable hint in English** to stderr when it detects this pattern.
+wayparam stays under the limit by default. It counts requests per run, not per
+machine: use `-l domains.txt` instead of starting it once per domain in a loop.
+See [the documentation](docs/troubleshooting.md) for details and sources.
 
 ---
 

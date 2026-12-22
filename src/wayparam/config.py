@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .diagnostics import WAYBACK_DEFAULT_RPS
 from .filters import DEFAULT_EXT_BLACKLIST, FilterOptions, parse_ext_set
 from .http import HttpConfig
 from .normalize import NormalizeOptions
@@ -52,7 +53,8 @@ class RunConfig:
     #: Stop the whole run after this many emitted records (0 = no cap).
     max_results: int = 0
     concurrency: int = 6
-    rps: float = 0.0
+    #: Requests per second to Wayback, 0 to disable. See `diagnostics` for the limit.
+    rps: float = WAYBACK_DEFAULT_RPS
     http: HttpConfig = field(default_factory=HttpConfig)
     cdx: CdxOptions = field(default_factory=CdxOptions)
     commoncrawl: CommonCrawlOptions = field(default_factory=CommonCrawlOptions)
@@ -65,7 +67,7 @@ class RunConfig:
 def validate_compare_periods(periods: tuple[str, str]) -> tuple[str, str]:
     """Validate an ordered pair of YYYY or YYYYMM archive periods."""
     baseline, comparison = periods
-    pattern = re.compile(r"(?:\d{4}|\d{4}(?:0[1-9]|1[0-2]))")
+    pattern = re.compile(r"[0-9]{4}(?:0[1-9]|1[0-2])?")
     if not pattern.fullmatch(baseline) or not pattern.fullmatch(comparison):
         raise ValueError("change periods must use YYYY or YYYYMM")
     if len(baseline) != len(comparison):

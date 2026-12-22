@@ -56,6 +56,7 @@
   .msg { color: var(--muted); font-family: var(--mono); font-size: 12.5px; }
   .msg.err { color: var(--accent); }
   .msg.ok { color: var(--ok); }
+  .msg.hint { white-space: pre-wrap; max-width: 84ch; color: var(--ink); border-left: 2px solid var(--accent); padding: 2px 0 2px 10px !important; margin: 8px 0; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
   .dot.live { background: var(--accent); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .25; } }
@@ -108,7 +109,7 @@
       <legend>Network</legend>
       <div class="row">
         <label><span>Concurrency</span><input type="number" id="concurrency" value="6" min="1" max="64"></label>
-        <label><span>Req/s (0 = off)</span><input type="number" id="rps" value="0" min="0" step="0.5"></label>
+        <label><span title="Wayback allows about 30 requests per minute (0.5/s) per IP address and blocks those that exceed it">Wayback req/s (max 0.5)</span><input type="number" id="rps" value="0.4" min="0" step="0.1"></label>
       </div>
       <label><span>Proxy</span><input type="text" id="proxy" placeholder="http://127.0.0.1:8080"></label>
     </fieldset>
@@ -168,12 +169,25 @@
   const token = new URLSearchParams(location.search).get("t") || "";
   const $ = id => document.getElementById(id);
   const results = $("results"), count = $("count"), dot = $("dot");
-  let items = [], controller = null;
+  let items = [], controller = null, pending = null;
 
   const val = id => $(id).value.trim();
   const on  = id => $(id).checked;
 
+  // Results are appended once per network read, not one by one: reading
+  // scrollHeight forces a layout, which is ruinous when repeated per record.
+  function flushResults() {
+    if (!pending) return;
+    // Only autoscroll when the user is already at the bottom.
+    const follow = results.scrollHeight - results.scrollTop - results.clientHeight < 60;
+    results.appendChild(pending);
+    pending = null;
+    if (follow) results.scrollTop = results.scrollHeight;
+    count.textContent = items.length.toLocaleString() + " results";
+  }
+
   function msg(text, cls) {
+    flushResults();
     const d = document.createElement("div");
     d.className = "msg " + (cls || "");
     d.textContent = text;
@@ -185,12 +199,8 @@
     items.push(text);
     const d = document.createElement("div");
     d.textContent = text;
-    results.appendChild(d);
-    // Only autoscroll when the user is already at the bottom.
-    if (results.scrollHeight - results.scrollTop - results.clientHeight < 60) {
-      results.scrollTop = results.scrollHeight;
-    }
-    count.textContent = items.length.toLocaleString() + " results";
+    if (!pending) pending = document.createDocumentFragment();
+    pending.appendChild(d);
   }
 
   function running(isRunning) {
@@ -209,11 +219,11 @@
       placeholder: val("placeholder") || "FUZZ", keep_values: on("keep_values"),
       all_urls: on("all_urls"), drop_tracking: on("drop_tracking"),
       ext_blacklist: val("ext_blacklist"), ext_whitelist: val("ext_whitelist"),
-      concurrency: Number(val("concurrency")) || 6, rps: Number(val("rps")) || 0,
+      concurrency: Number(val("concurrency")) || 6, rps: val("rps"),
       proxy: val("proxy"), outdir: val("outdir"), format: val("format"),
       source: val("source"), cc_index: val("cc_index") || "latest",
       cc_page_size: Number(val("cc_page_size")) || 5,
-      cc_rps: Number(val("cc_rps")),
+      cc_rps: val("cc_rps"),
       analysis: val("analysis") === "source_summary" ? "" : val("analysis"),
       timeline_granularity: val("timeline_granularity") || "year",
       change_baseline: val("change_baseline"),
@@ -238,12 +248,13 @@
       `${ev.domain}: fetched=${ev.fetched} kept=${ev.kept}` + (ev.complete === false ? " (incomplete)" : ""),
       ev.complete === false ? "err" : "ok");
     else if (ev.type === "error") msg((ev.domain ? ev.domain + ": " : "") + ev.message, "err");
+    else if (ev.type === "hint") msg(ev.message, "hint");
     else if (ev.type === "done") msg("Done.", "ok");
   }
 
   $("f").addEventListener("submit", async e => {
     e.preventDefault();
-    results.textContent = ""; items = []; count.textContent = "0 results";
+    results.textContent = ""; items = []; pending = null; count.textContent = "0 results";
     controller = new AbortController();
     running(true);
     try {
@@ -266,11 +277,13 @@
         const lines = buf.split("\n");
         buf = lines.pop();
         for (const line of lines) if (line) handle(JSON.parse(line));
+        flushResults();
       }
     } catch (err) {
       if (err.name !== "AbortError") msg(String(err), "err");
       else msg("Stopped.", "err");
     } finally {
+      flushResults();
       controller = null;
       running(false);
     }
@@ -329,8 +342,10 @@
   syncSourceControls();
 
   $("copy").addEventListener("click", async () => {
-    await navigator.clipboard.writeText(items.join("\n"));
-    $("copy").textContent = "Copied";
+    let label = "Copied";
+    try { await navigator.clipboard.writeText(items.join("\n")); }
+    catch (err) { label = "Not allowed"; }
+    $("copy").textContent = label;
     setTimeout(() => ($("copy").textContent = "Copy"), 1200);
   });
 

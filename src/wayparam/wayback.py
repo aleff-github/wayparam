@@ -26,13 +26,16 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncGenerator, AsyncIterator
+import sys
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
 
 import httpx
 
+from .diagnostics import HttpRequestError
 from .http import HttpConfig, get_text, iter_lines
 from .ratelimit import RateLimiter
+from .textsafe import escape_controls
 
 log = logging.getLogger("wayparam")
 
@@ -57,9 +60,10 @@ class CdxOptions:
     match_type: str | None = None
     #: One of PAGINATION_MODES.
     pagination: str = "auto"
-    #: Index blocks per request in block mode. Bigger means fewer, slower,
-    #: heavier responses; the first results appear only once one arrives.
-    block_size: int = 100
+    #: Index blocks (about 6000 rows each) per request in block mode. Bigger
+    #: means fewer, slower, heavier responses. 9 is the most that Internet
+    #: Archive recommends; it gives no guarantees from 10 on.
+    block_size: int = 9
     #: Ask CDX for capture metadata in addition to the original URL.
     metadata: bool = False
 
@@ -77,6 +81,7 @@ def _output_params(opt: CdxOptions) -> list[tuple[str, str]]:
     return [("output", "txt"), ("fl", fields)]
 
 
+_url_row_re = re.compile(r"[a-z][a-z0-9+.-]*:|.*://", re.IGNORECASE)
 _resume_key_re = re.compile(r"^resumeKey:?\s*(.+)$", re.IGNORECASE)
 
 
@@ -134,20 +139,25 @@ def parse_num_pages(text: str) -> int | None:
     return max(0, pages)
 
 
-def _split_urls_and_resume_key(text: str) -> tuple[list[str], str | None]:
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    if not lines:
+def _split_rows(text: str, *, metadata: bool = False) -> tuple[list[str], str | None]:
+    """Separate the rows of one buffered page from its trailing resumeKey."""
+    # LF only: see http._LineSplitter for why splitlines() is not safe here.
+    rows = [row for row in map(str.strip, text.split("\n")) if row]
+    if not rows:
         return [], None
 
-    last = lines[-1]
-    m = _resume_key_re.match(last)
-    if m:
-        return lines[:-1], (m.group(1).strip() or None)
+    last = rows[-1]
+    explicit = _resume_key_re.match(last)
+    if explicit:
+        return rows[:-1], (explicit.group(1).strip() or None)
 
-    if "://" not in last and not last.lower().startswith(("http:", "https:")):
-        return lines[:-1], last
-
-    return lines, None
+    if metadata:
+        is_row = parse_capture_line(last) is not None
+    else:
+        # Not only http: the index also holds rows such as "dns:example.com".
+        # A cursor is percent-encoded and never contains a colon.
+        is_row = _url_row_re.match(last) is not None
+    return (rows, None) if is_row else (rows[:-1], last)
 
 
 def parse_capture_line(line: str) -> CaptureRecord | None:
@@ -161,40 +171,10 @@ def parse_capture_line(line: str) -> CaptureRecord | None:
     return CaptureRecord(
         original=original,
         timestamp=timestamp,
-        status_code=None if status_code == "-" else status_code,
-        mime_type=None if mime_type == "-" else mime_type,
+        # A handful of values repeated on every row, and kept as dict keys.
+        status_code=None if status_code == "-" else sys.intern(status_code),
+        mime_type=None if mime_type == "-" else sys.intern(mime_type),
     )
-
-
-def _split_captures_and_resume_key(
-    text: str, opt: CdxOptions
-) -> tuple[list[CaptureRecord], str | None]:
-    if not opt.metadata:
-        urls, resume_key = _split_urls_and_resume_key(text)
-        return [CaptureRecord(original=url) for url in urls], resume_key
-
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return [], None
-
-    last = lines[-1]
-    explicit = _resume_key_re.match(last)
-    if explicit:
-        lines = lines[:-1]
-        resume_key = explicit.group(1).strip() or None
-    elif parse_capture_line(last) is None:
-        lines = lines[:-1]
-        resume_key = last
-    else:
-        resume_key = None
-
-    captures: list[CaptureRecord] = []
-    for line in lines:
-        record = parse_capture_line(line)
-        if record is None:
-            raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
-        captures.append(record)
-    return captures, resume_key
 
 
 async def _get(
@@ -203,38 +183,16 @@ async def _get(
     client: httpx.AsyncClient,
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
+    retry_slow: bool = True,
 ) -> str:
-    if rate_limiter:
-        await rate_limiter.wait()
-    return await get_text(client, CDX_ENDPOINT, params=url_params, config=http_config)
-
-
-async def _iter_blocks(
-    domain: str,
-    pages: int,
-    *,
-    client: httpx.AsyncClient,
-    http_config: HttpConfig,
-    rate_limiter: RateLimiter | None,
-    opt: CdxOptions,
-) -> AsyncGenerator[str, None]:
-    for page in range(pages):
-        # Streamed, not buffered: a block page is the one response that can run
-        # to tens of megabytes, and the whole point of asking for many blocks at
-        # once is to make it big.
-        if rate_limiter:
-            await rate_limiter.wait()
-        lines = iter_lines(
-            client,
-            CDX_ENDPOINT,
-            params=_build_block_params(domain, opt, page),
-            config=http_config,
-        )
-        try:
-            async for line in lines:
-                yield line
-        finally:
-            await lines.aclose()
+    return await get_text(
+        client,
+        CDX_ENDPOINT,
+        params=url_params,
+        config=http_config,
+        rate_limiter=rate_limiter,
+        retry_slow=retry_slow,
+    )
 
 
 def _warn_resume_collapse(domain: str, opt: CdxOptions) -> None:
@@ -248,80 +206,50 @@ def _warn_resume_collapse(domain: str, opt: CdxOptions) -> None:
     )
 
 
-async def _iter_resume(
+async def _iter_rows(
     domain: str,
     *,
     client: httpx.AsyncClient,
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
-) -> AsyncIterator[str]:
-    resume_key: str | None = None
-    seen_resume_keys: set[str] = set()
-    warned_about_collapse = False
-
-    while True:
-        text = await _get(
-            _build_params(domain, opt, resume_key),
-            client=client,
-            http_config=http_config,
-            rate_limiter=rate_limiter,
-        )
-
-        urls, new_resume_key = _split_urls_and_resume_key(text)
-        for u in urls:
-            yield u
-
-        if not new_resume_key:
-            break
-
-        if opt.collapse and not warned_about_collapse:
-            # Measured against the live API: once a request resumes from a
-            # resumeKey, collapsing drops exactly one row at each page
-            # boundary. --pagination blocks does not have this problem.
-            _warn_resume_collapse(domain, opt)
-            warned_about_collapse = True
-
-        if new_resume_key in seen_resume_keys:
-            break
-        seen_resume_keys.add(new_resume_key)
-        resume_key = new_resume_key
-
-
-async def iter_original_urls(
-    domain: str,
-    *,
-    client: httpx.AsyncClient,
-    http_config: HttpConfig,
-    rate_limiter: RateLimiter | None,
-    opt: CdxOptions,
-    # AsyncGenerator, not AsyncIterator: callers close this explicitly when they
-    # stop early, and only a generator offers aclose().
 ) -> AsyncGenerator[str, None]:
-    # This public iterator has always yielded URL-only rows. Keep that contract
-    # even if a caller reuses CdxOptions from a metadata-oriented workflow.
-    if opt.metadata:
-        opt = replace(opt, metadata=False)
-
+    """Walk every page of a query in the configured mode, yielding raw rows."""
     mode = opt.pagination if opt.pagination in PAGINATION_MODES else "auto"
 
     if mode == "auto":
-        text = await _get(
-            _build_params(domain, opt, None),
-            client=client,
-            http_config=http_config,
-            rate_limiter=rate_limiter,
-        )
-        urls, resume_key = _split_urls_and_resume_key(text)
+        try:
+            text = await _get(
+                _build_params(domain, opt, None),
+                client=client,
+                http_config=http_config,
+                rate_limiter=rate_limiter,
+                retry_slow=False,
+            )
+        except HttpRequestError as exc:
+            if exc.reason != "too_slow":
+                raise
+            # The server scans until it has `limit` matching rows, which may
+            # take it past its own time limit. A block page scans a fixed
+            # amount, so ask that way instead of repeating a doomed query.
+            log.warning(
+                "%s: the archive did not answer in time. Asking for smaller pieces instead.", domain
+            )
+            mode = "blocks"
+
+    if mode == "auto":
+        rows, resume_key = _split_rows(text, metadata=opt.metadata)
+        del text
         if not resume_key:
             # Single response, so there is no page boundary to lose anything
             # at. This is the cheap and exact path for most queries.
-            for u in urls:
-                yield u
+            for row in rows:
+                yield row
             return
         # More than one page: the resumeKey walk would start losing rows here.
         # Discard the probe and take the block walk instead, so everything
         # yielded (and counted) comes from one consistent pass.
+        del rows
         mode = "blocks"
 
     if mode == "blocks":
@@ -334,19 +262,22 @@ async def iter_original_urls(
             )
         )
         if pages is not None:
-            blocks = _iter_blocks(
-                domain,
-                pages,
-                client=client,
-                http_config=http_config,
-                rate_limiter=rate_limiter,
-                opt=opt,
-            )
-            try:
-                async for u in blocks:
-                    yield u
-            finally:
-                await blocks.aclose()
+            for page in range(pages):
+                # Streamed, not buffered: a block page is the one response that
+                # can run to tens of megabytes, and the whole point of asking
+                # for many blocks at once is to make it big.
+                lines = iter_lines(
+                    client,
+                    CDX_ENDPOINT,
+                    params=_build_block_params(domain, opt, page),
+                    config=http_config,
+                    rate_limiter=rate_limiter,
+                )
+                try:
+                    async for line in lines:
+                        yield line
+                finally:
+                    await lines.aclose()
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "
@@ -354,55 +285,8 @@ async def iter_original_urls(
             domain,
         )
 
-    async for u in _iter_resume(
-        domain,
-        client=client,
-        http_config=http_config,
-        rate_limiter=rate_limiter,
-        opt=opt,
-    ):
-        yield u
-
-
-async def _iter_capture_blocks(
-    domain: str,
-    pages: int,
-    *,
-    client: httpx.AsyncClient,
-    http_config: HttpConfig,
-    rate_limiter: RateLimiter | None,
-    opt: CdxOptions,
-) -> AsyncGenerator[CaptureRecord, None]:
-    lines = _iter_blocks(
-        domain,
-        pages,
-        client=client,
-        http_config=http_config,
-        rate_limiter=rate_limiter,
-        opt=opt,
-    )
-    try:
-        async for line in lines:
-            record = parse_capture_line(line) if opt.metadata else CaptureRecord(original=line)
-            if record is None:
-                raise ValueError(f"Malformed CDX metadata row: {line[:160]}")
-            yield record
-    finally:
-        await lines.aclose()
-
-
-async def _iter_capture_resume(
-    domain: str,
-    *,
-    client: httpx.AsyncClient,
-    http_config: HttpConfig,
-    rate_limiter: RateLimiter | None,
-    opt: CdxOptions,
-) -> AsyncIterator[CaptureRecord]:
-    resume_key: str | None = None
+    resume_key = None
     seen_resume_keys: set[str] = set()
-    warned_about_collapse = False
-
     while True:
         text = await _get(
             _build_params(domain, opt, resume_key),
@@ -410,21 +294,40 @@ async def _iter_capture_resume(
             http_config=http_config,
             rate_limiter=rate_limiter,
         )
-        captures, new_resume_key = _split_captures_and_resume_key(text, opt)
-        for capture in captures:
-            yield capture
+        rows, resume_key = _split_rows(text, metadata=opt.metadata)
+        for row in rows:
+            yield row
 
-        if not new_resume_key:
-            break
-
-        if opt.collapse and not warned_about_collapse:
+        if not resume_key:
+            return
+        if opt.collapse and not seen_resume_keys:
+            # Measured against the live API: once a request resumes from a
+            # resumeKey, collapsing drops exactly one row at each page
+            # boundary. --pagination blocks does not have this problem.
             _warn_resume_collapse(domain, opt)
-            warned_about_collapse = True
+        if resume_key in seen_resume_keys:
+            return
+        seen_resume_keys.add(resume_key)
 
-        if new_resume_key in seen_resume_keys:
-            break
-        seen_resume_keys.add(new_resume_key)
-        resume_key = new_resume_key
+
+def iter_original_urls(
+    domain: str,
+    *,
+    client: httpx.AsyncClient,
+    http_config: HttpConfig,
+    rate_limiter: RateLimiter | None,
+    opt: CdxOptions,
+    # AsyncGenerator, not AsyncIterator: callers close this explicitly when they
+    # stop early, and only a generator offers aclose().
+) -> AsyncGenerator[str, None]:
+    """Yield the archived URLs of a domain, one per CDX row."""
+    # This public iterator has always yielded URL-only rows. Keep that contract
+    # even if a caller reuses CdxOptions from a metadata-oriented workflow.
+    if opt.metadata:
+        opt = replace(opt, metadata=False)
+    return _iter_rows(
+        domain, client=client, http_config=http_config, rate_limiter=rate_limiter, opt=opt
+    )
 
 
 async def iter_captures(
@@ -436,57 +339,14 @@ async def iter_captures(
     opt: CdxOptions,
 ) -> AsyncGenerator[CaptureRecord, None]:
     """Yield CDX capture rows, optionally including timestamp/status/MIME metadata."""
-    mode = opt.pagination if opt.pagination in PAGINATION_MODES else "auto"
-
-    if mode == "auto":
-        text = await _get(
-            _build_params(domain, opt, None),
-            client=client,
-            http_config=http_config,
-            rate_limiter=rate_limiter,
-        )
-        captures, resume_key = _split_captures_and_resume_key(text, opt)
-        if not resume_key:
-            for capture in captures:
-                yield capture
-            return
-        mode = "blocks"
-
-    if mode == "blocks":
-        pages = parse_num_pages(
-            await _get(
-                _build_num_pages_params(domain, opt),
-                client=client,
-                http_config=http_config,
-                rate_limiter=rate_limiter,
-            )
-        )
-        if pages is not None:
-            blocks = _iter_capture_blocks(
-                domain,
-                pages,
-                client=client,
-                http_config=http_config,
-                rate_limiter=rate_limiter,
-                opt=opt,
-            )
-            try:
-                async for capture in blocks:
-                    yield capture
-            finally:
-                await blocks.aclose()
-            return
-        log.warning(
-            "%s: the CDX block pagination API is unavailable for this query; "
-            "falling back to resumeKey paging.",
-            domain,
-        )
-
-    async for capture in _iter_capture_resume(
-        domain,
-        client=client,
-        http_config=http_config,
-        rate_limiter=rate_limiter,
-        opt=opt,
-    ):
-        yield capture
+    rows = _iter_rows(
+        domain, client=client, http_config=http_config, rate_limiter=rate_limiter, opt=opt
+    )
+    try:
+        async for row in rows:
+            record = parse_capture_line(row) if opt.metadata else CaptureRecord(original=row)
+            if record is None:
+                raise ValueError(f"Malformed CDX metadata row: {escape_controls(row[:160])}")
+            yield record
+    finally:
+        await rows.aclose()

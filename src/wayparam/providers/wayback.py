@@ -18,7 +18,7 @@ class WaybackProvider:
     def __init__(self, *, cdx: CdxOptions, http: HttpConfig, rps: float):
         self._cdx = cdx
         self._http = http
-        self._rate_limiter = RateLimiter(rps) if rps > 0 else None
+        self._rate_limiter = RateLimiter(rps, service="wayback")
 
     async def iter_urls(
         self, domain: str, *, client: httpx.AsyncClient

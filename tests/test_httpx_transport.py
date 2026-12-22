@@ -1,6 +1,7 @@
 import asyncio
 
 import httpx
+import pytest
 
 from wayparam.filters import DEFAULT_EXT_BLACKLIST, FilterOptions, is_boring
 from wayparam.http import HttpConfig, get_text, iter_lines
@@ -188,7 +189,7 @@ def test_get_text_does_not_wait_after_the_last_429():
     msg = asyncio.run(run())
     assert "status=429" in msg
     # retries=1 -> two attempts, but only the first one is followed by a wait.
-    assert slept == [10]
+    assert slept == [pytest.approx(10, abs=0.1)]
 
 
 # ---- streamed responses --------------------------------------------------

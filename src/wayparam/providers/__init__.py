@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .base import SOURCE_NAMES, SourceName, SourceRecord, UrlProvider, parse_source_names
 from .commoncrawl import CommonCrawlOptions, CommonCrawlProvider
 from .wayback import WaybackProvider
 
+if TYPE_CHECKING:  # config imports this package
+    from ..config import RunConfig
 
-def build_providers(cfg) -> list[UrlProvider]:
+
+def build_providers(cfg: RunConfig) -> list[UrlProvider]:
     """Instantiate configured sources in deterministic user-specified order."""
     providers: list[UrlProvider] = []
     for source in cfg.sources:

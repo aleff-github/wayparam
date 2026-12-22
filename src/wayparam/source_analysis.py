@@ -4,14 +4,13 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .config import RunConfig
 from .core import DomainStats, ProgressCallback, fingerprint, run
-from .output import OutputFormat, UrlRecord, result_path
+from .output import OutputFormat, UrlRecord, json_line, open_outfile, result_path
 from .providers import SourceName
 
 
@@ -201,7 +200,7 @@ async def run_source_summary(
 def format_source_summary(summary: SourceSummary, fmt: OutputFormat) -> str:
     record = summary.as_record()
     if fmt == "jsonl":
-        return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        return json_line(record, compact=True)
 
     fields = [
         summary.domain,
@@ -229,4 +228,5 @@ def write_source_summary_files(result: SourceSummaryRunResult, cfg: RunConfig) -
         if summary is None:
             continue
         path = _summary_path(cfg.outdir, domain, cfg.out_format)
-        path.write_text(format_source_summary(summary, cfg.out_format) + "\n", encoding="utf-8")
+        with open_outfile(path) as fh:
+            fh.write(format_source_summary(summary, cfg.out_format) + "\n")

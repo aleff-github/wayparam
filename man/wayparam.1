@@ -1,4 +1,4 @@
-.TH WAYPARAM 1 "December 2026" "wayparam 1.0.2" "User Commands"
+.TH WAYPARAM 1 "December 2026" "wayparam 1.1.0" "User Commands"
 .SH NAME
 wayparam \- fetch and normalize parameterized URLs from public web archive indexes
 .SH SYNOPSIS
@@ -213,7 +213,8 @@ single response has no boundary to lose anything at -- and otherwise restarts
 through the block API.
 .TP
 .BR \-\-block\-size " " \fIN\fR
-CDX index blocks per request in block mode (default: 100). Larger means fewer
+CDX index blocks per request in block mode (default: 9, the most that
+Internet Archive recommends). Larger means fewer
 but slower and heavier responses.
 .TP
 .BR \-\-filter " " \fIFILTER\fR
@@ -267,10 +268,12 @@ Regex to exclude URLs by path (repeatable).
 Number of domains processed concurrently (default: 6).
 .TP
 .BR \-\-rps " " \fIFLOAT\fR
-Global requests per second to the Wayback CDX API (default: 0 = unlimited).
+Requests per second to the Wayback CDX API, for the whole run (default: 0.4).
+Wayback allows about 30 requests per minute for each IP address, and blocks
+addresses that keep exceeding that. 0 disables the limit.
 .TP
 .BR \-\-timeout " " \fISECONDS\fR
-HTTP timeout in seconds (default: 30).
+HTTP timeout in seconds (default: 65).
 .TP
 .BR \-\-retries " " \fIN\fR
 HTTP retry attempts (default: 4).
@@ -315,11 +318,11 @@ wayparam -l domains.txt --format jsonl --stats
 .fi
 .RE
 .PP
-Be polite to the Wayback API:
+Go slower than the default, when others share your IP address:
 .PP
 .RS
 .nf
-wayparam -d example.com --rps 1 --concurrency 2
+wayparam -d example.com --rps 0.2
 .fi
 .RE
 .PP
@@ -442,11 +445,22 @@ Output pipe closed by the consumer (for example
 .BR "wayparam -d example.com --stdout | head" ).
 This is normal in pipelines and is reported quietly.
 .SH NOTES
-If Wayback requests consistently fail after retries, a VPN/proxy exit node may
-be blocked or rate-limited by
-.IR web.archive.org .
+When an archive does not answer, a hint on standard error tells the likely cause.
+For Wayback, status 429 means too many requests from your IP address, 503 that
+the service is overloaded or offline, 504 that the query is too slow; no
+connection at all may be a temporary block following ignored 429s.
+.PP
 Common Crawl's public index is also rate-limited; wayparam serializes those
 requests and defaults to one request per second.
+.PP
+No privileges are needed. Started as root through
+.BR sudo (8),
+.B doas
+or
+.BR pkexec ,
+wayparam continues as the calling user; started through them as another
+unprivileged account, it refuses to run. Result files are never written through
+links found in the output directory.
 .SH SEE ALSO
 .BR curl (1),
 .BR jq (1)

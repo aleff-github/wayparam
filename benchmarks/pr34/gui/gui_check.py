@@ -451,6 +451,7 @@ with sync_playwright() as pw:
     tab.fill("#domains", "slow.example.test\nexample.com")
     tab.select_option("#analysis", "report")
     tab.fill("#outdir", str(out_closed))
+    tab.fill("#rps", "0")  # mocked archive: 40 paced requests would outlast the deadline
     tab.click("#go")
     tab.wait_for_function(
         "() => document.querySelectorAll('#results > div.msg').length >= 1", timeout=10_000
@@ -513,9 +514,9 @@ with sync_playwright() as pw:
             s,
         )
 
-    # 10e. host-like garbage: accepted by normalize_domain (pre-existing, same as CLI) ->
+    # 10e. host-like garbage: entries with blanks are dropped by normalize_domain, the rest
     # must finish cleanly with zero results; markup must render as inert text.
-    marker = '<img src=x onerror="window.__pwned=1">'
+    marker = "<img>"
     fill_form(page, domains="not a domain!!\n" + marker)
     page.click("#go")
     wait_finished(page)
@@ -525,7 +526,7 @@ with sync_playwright() as pw:
     )
     s = shot(page, "garbage-domains-and-markup")
     step(
-        "10e garbage/markup domains: run completes, 0 results, markup shown as text (observation: not rejected)",
+        "10e garbage/markup domains: run completes, 0 results, markup shown as text",
         st["messages"][-1][1] == "Done."
         and not st["results"]
         and inj == {"pwned": False, "imgs": 0}

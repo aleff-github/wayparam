@@ -17,7 +17,7 @@ Fields:
 - `analysis: "history" | "params" | "summary" | None`
 - `max_results: int` (default: `0`, meaning no cap) — global budget across the
   whole run, not per domain
-- `concurrency: int`, `rps: float`
+- `concurrency: int`, `rps: float` (default: 0.4, see `--rps`)
 - `http: HttpConfig`, `cdx: CdxOptions`, `commoncrawl: CommonCrawlOptions`,
   `normalize: NormalizeOptions`, `filters: FilterOptions`
 
@@ -103,25 +103,33 @@ Formats an analysis record as tab-separated text or compact JSONL.
 
 ### `HttpConfig`
 Fields:
-- `timeout_s: float` (default: 30.0)
+- `timeout_s: float` (default: 65.0)
 - `retries: int` (default: 4)
 - `backoff_base_s: float`
 - `max_backoff_s: float`
 - `user_agent: Optional[str]`
 - `proxy: Optional[str]`
 
-### `get_text(client, url, params, config, empty_statuses=None) -> str`
-Performs a GET request and returns response text, with retry/backoff behavior. Provider-specific statuses may be treated as an empty result via `empty_statuses`.
+### `get_text(client, url, params, config, empty_statuses=None, rate_limiter=None) -> str`
+Performs a GET request and returns response text, with retry/backoff behavior. Provider-specific statuses may be treated as an empty result via `empty_statuses`. Every attempt, retries included, takes a slot from `rate_limiter`.
 
-### `iter_lines(client, url, params, config, empty_statuses=None) -> AsyncIterator[str]`
+### `iter_lines(client, url, params, config, empty_statuses=None, rate_limiter=None) -> AsyncIterator[str]`
 The same request, streamed: yields non-empty lines as they arrive instead of
 buffering the body. Used for CDX block pages, which run to tens of megabytes.
 A retry restarts the request — a body cannot be resumed mid-flight — and skips
 the lines already delivered, so the caller never sees one twice.
 
-Raises `RuntimeError` after retries with a message like:
+Transport errors, 408, 425, 429 and 5xx responses are retried; any other error
+status is final. Both functions raise `diagnostics.HttpRequestError`, a
+`RuntimeError` with `url`, `status` and `reason` attributes, and a message like:
+- `HTTP request failed (status=400): ...`
 - `HTTP request failed after retries (status=503): ...`
-- `HTTP request failed after retries (no-status): ...`
+- `HTTP request failed after retries (no-status, ConnectTimeout): ...`
+
+## `wayparam.diagnostics`
+
+### `explain(exc) -> str | None`
+The likely cause of a failed request and what to do about it.
 
 ## `wayparam.wayback`
 
@@ -135,7 +143,7 @@ Fields:
 - `filters: list[str] | None`
 - `match_type: str | None`
 - `pagination: str` (default: `auto`; one of `PAGINATION_MODES`)
-- `block_size: int` (default: 100) — index blocks per request in block mode
+- `block_size: int` (default: 9) — index blocks per request in block mode
 - `metadata: bool` (default: False) — request timestamp/status/MIME with the original URL
 
 ### `CaptureRecord`

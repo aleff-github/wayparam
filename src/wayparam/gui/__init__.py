@@ -5,12 +5,19 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
+import os
 import sys
+import tempfile
 import threading
 import webbrowser
+from contextlib import suppress
+from pathlib import Path
 
 from .. import __version__
+from ..privileges import PrivilegeError, drop_privileges
+from .peer import can_identify_peers
 from .server import format_http_authority, serve
 
 log = logging.getLogger("wayparam.gui")
@@ -40,8 +47,22 @@ def _open_browser(url: str) -> None:
         log.debug("could not open a browser", exc_info=True)
 
 
+def _redirect_file(url: str) -> Path:
+    """A file only this user can read, which forwards the browser to `url`."""
+    fd, name = tempfile.mkstemp(prefix="wayparam-", suffix=".html")  # created 0600
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f'<!doctype html><meta http-equiv="refresh" content="0; url={url}">\n')
+    return Path(name)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_arg_parser().parse_args(argv)
+    parser = build_arg_parser()
+    if argv is None:
+        try:
+            drop_privileges()
+        except PrivilegeError as exc:
+            parser.error(str(exc))
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG
         if args.verbose >= 2
@@ -67,19 +88,49 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Cannot listen on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
 
-    authority = format_http_authority(args.host, httpd.server_address[1])
-    url = f"http://{authority}/?t={token}"
+    # The address actually bound, never the name: "localhost" may resolve to ::1
+    # in the browser, where another user could be listening for the token.
+    address, port = str(httpd.server_address[0]), int(httpd.server_address[1])
+    if not ipaddress.ip_address(address).is_loopback:
+        httpd.shutdown()
+        httpd.server_close()
+        print(f"Refusing to serve: {args.host} resolves to {address}.", file=sys.stderr)
+        return 2
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print(
+            "Warning: running as root. Everything the web UI saves is written as root.",
+            file=sys.stderr,
+        )
+
+    origin = f"http://{format_http_authority(address, port)}"
+    url = f"{origin}/?t={token}"
     print(f"wayparam UI: {url}", file=sys.stderr)
     print("The token in that URL is required; press Ctrl+C to stop.", file=sys.stderr)
 
+    redirect: Path | None = None
+    launch_url: str | None = None
     if not args.no_browser:
-        threading.Timer(0.3, _open_browser, args=(url,)).start()
+        # Not the URL above: a browser's command line is readable by every user
+        # of the machine. The launch link is useless to them, because the server
+        # checks who is connecting; where it cannot, the token goes in a file.
+        if can_identify_peers():
+            launch_url = origin + httpd.new_launch_path()
+        else:
+            with suppress(OSError):  # no usable temporary directory
+                redirect = _redirect_file(url)
+                launch_url = redirect.as_uri()
+    if launch_url is not None:
+        threading.Timer(0.3, _open_browser, args=(launch_url,)).start()
 
     try:
         threading.Event().wait()
     except KeyboardInterrupt:
-        print("", file=sys.stderr)
+        print(file=sys.stderr)
         return 130
     finally:
         httpd.shutdown()
+        if redirect is not None:
+            with suppress(OSError):
+                redirect.unlink()
     return 0

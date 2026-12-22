@@ -12,6 +12,8 @@ that issue.
 The latest released version and the current main branch are the supported
 targets for security fixes.
 
-wayparam itself only queries the Internet Archive Wayback CDX API; it does not
-crawl or actively scan target systems. Reports should concern wayparam's own
-code, packaging or local web interface.
+wayparam itself only queries public archive indexes (the Internet Archive
+Wayback CDX API and Common Crawl); it does not crawl or actively scan target
+systems. Reports should concern wayparam's own code, packaging or local web
+interface. In scope are, in particular, hostile archive data and other users of
+the same machine: docs/security-ethics.md describes what is defended.

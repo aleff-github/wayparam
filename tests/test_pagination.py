@@ -139,7 +139,7 @@ def test_blocks_mode_never_sends_a_resume_key():
 
     assert len(urls) == 3
     assert not any("resumeKey" in r or "showResumeKey" in r for r in requests)
-    assert all(r["pageSize"] == "100" for r in requests)
+    assert all(r["pageSize"] == "9" for r in requests)
 
 
 def test_resume_mode_warns_that_collapse_loses_rows(caplog):
