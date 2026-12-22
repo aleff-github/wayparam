@@ -10,23 +10,35 @@ whoever reaches it, so it binds to the loopback interface only, requires a
 per-process random token on every request, and rejects requests whose Host
 header is not the address it is listening on (DNS rebinding). Without the
 token check, any page open in the user's browser could drive it.
+
+Loopback is shared with the other users of the machine, and the server writes
+files with the privileges of whoever started it. Where the kernel tells who owns
+the other end of a connection (Linux), connections from other users are refused
+even with a valid token.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import http.server
 import json
 import logging
 import math
 import secrets
+import select
 import socket
+import socketserver
 import sys
 import threading
+import time
+from collections.abc import Coroutine
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional, cast
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Optional, TypeVar, cast, get_args
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from .. import __version__
 from ..analysis import format_record, iter_analysis_output, run_history
@@ -38,7 +50,8 @@ from ..config import (
     validate_compare_periods,
 )
 from ..core import run
-from ..http import HttpConfig
+from ..diagnostics import WAYBACK_DEFAULT_RPS, explanations
+from ..http import HttpConfig, validate_proxy
 from ..io import parse_domains
 from ..normalize import NormalizeOptions
 from ..output import UrlRecord
@@ -49,11 +62,30 @@ from ..source_analysis import (
     write_source_summary_files,
 )
 from ..wayback import CdxOptions
+from .peer import peer_is_trusted
 
 log = logging.getLogger("wayparam.gui")
 
 _INDEX = Path(__file__).with_name("index.html")
 MAX_BODY_BYTES = 256 * 1024
+#: How long a client may take to send a request before its thread is reclaimed.
+READ_TIMEOUT_S = 30.0
+#: How often a run checks that somebody is still reading its results.
+_DISCONNECT_POLL_S = 0.5
+#: Lifetime of the single-use link handed to the browser.
+_LAUNCH_TTL_S = 120.0
+
+_T = TypeVar("_T")
+
+
+@lru_cache(maxsize=1)
+def _index_page() -> tuple[bytes, str]:
+    """The page, and the CSP source that allows its one inline script only."""
+    # The HTML parser normalizes newlines before the script is hashed.
+    html = _INDEX.read_text(encoding="utf-8").replace("\r\n", "\n")
+    script = html.partition("<script>")[2].partition("</script>")[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    return html.encode("utf-8"), f"'sha256-{digest}'"
 
 
 class Rejected(Exception):
@@ -85,19 +117,7 @@ def config_from_request(data: dict) -> RunConfig:
     raw_analysis = str(data.get("analysis", "") or "").strip()
     analysis = cast(
         Optional[AnalysisMode],
-        raw_analysis
-        if raw_analysis
-        in (
-            "history",
-            "params",
-            "summary",
-            "timeline",
-            "changes",
-            "topology",
-            "cooccurrence",
-            "report",
-        )
-        else None,
+        raw_analysis if raw_analysis in get_args(AnalysisMode) else None,
     )
     if analysis and sources != ("wayback",):
         raise Rejected(400, "Historical analysis currently supports Wayback only.")
@@ -133,6 +153,11 @@ def config_from_request(data: dict) -> RunConfig:
     if source_summary and len(sources) < 2:
         raise Rejected(400, "Source summary requires at least two archive sources.")
 
+    try:
+        proxy = validate_proxy(str(data.get("proxy") or "").strip() or None)
+    except ValueError as exc:
+        raise Rejected(400, str(exc)) from None
+
     def _int(key: str, default: int, lo: int, hi: int) -> int:
         try:
             return max(lo, min(hi, int(data.get(key, default))))
@@ -163,11 +188,11 @@ def config_from_request(data: dict) -> RunConfig:
         provenance=provenance,
         source_summary=source_summary,
         concurrency=_int("concurrency", 6, 1, 64),
-        rps=_float("rps", 0.0, 0.0, 1000.0),
+        rps=_float("rps", WAYBACK_DEFAULT_RPS, 0.0, 1000.0),
         http=HttpConfig(
-            timeout_s=_float("timeout", 30.0, 1.0, 600.0),
+            timeout_s=_float("timeout", HttpConfig.timeout_s, 1.0, 600.0),
             retries=_int("retries", 4, 0, 10),
-            proxy=(str(data.get("proxy") or "").strip() or None),
+            proxy=proxy,
         ),
         cdx=CdxOptions(
             include_subdomains=bool(data.get("include_subdomains")),
@@ -202,15 +227,26 @@ def config_from_request(data: dict) -> RunConfig:
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"wayparam/{__version__}"
+    # Applies to the socket; lifted while a run is streaming its results.
+    timeout = READ_TIMEOUT_S
 
     # Set by serve()
     token: str = ""
     allowed_hosts: frozenset[str] = frozenset()
 
+    def setup(self) -> None:
+        super().setup()
+        # Looked up before reading anything, while the client is surely there.
+        self._peer_trusted = peer_is_trusted(self.client_address, self.connection.getsockname())
+
     def log_message(self, fmt: str, *args) -> None:
         log.debug("%s - %s", self.address_string(), fmt % args)
 
     # ---- guards -------------------------------------------------------
+
+    def _check_peer(self) -> None:
+        if self._peer_trusted is False:
+            raise Rejected(403, "This server belongs to another user.")
 
     def _check_host(self) -> None:
         host = (self.headers.get("Host") or "").strip().lower()
@@ -218,8 +254,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Rejected(421, "Unexpected Host header.")
 
     def _check_token(self, supplied: str | None) -> None:
-        if not supplied or not secrets.compare_digest(supplied, self.token):
+        # Compared as bytes: compare_digest refuses non-ASCII strings.
+        if not supplied or not secrets.compare_digest(
+            supplied.encode("utf-8", "replace"), self.token.encode("ascii")
+        ):
             raise Rejected(403, "Missing or invalid token.")
+
+    def _split_target(self) -> SplitResult:
+        try:
+            return urlsplit(self.path)
+        except ValueError:
+            raise Rejected(400, "Bad request target.") from None
 
     def _read_json(self) -> dict:
         try:
@@ -238,7 +283,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     # ---- responses ----------------------------------------------------
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(
+        self, status: int, body: bytes, content_type: str, *, script_src: str = "'none'"
+    ) -> None:
         if status >= 400:
             # A rejected POST leaves its body unread on the socket; reusing the
             # connection would then parse those bytes as the next request.
@@ -252,10 +299,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # The page never embeds remote resources and is never framed.
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-            "connect-src 'self'; frame-ancestors 'none'",
+            f"default-src 'none'; style-src 'unsafe-inline'; script-src {script_src}; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
+        # The page URL carries the token.
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 
@@ -270,20 +319,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler API)
         try:
+            self._check_peer()
             self._check_host()
-            path = urlsplit(self.path)
-            if path.path != "/":
+            target = self._split_target()
+            if target.path == "/launch":
+                self._launch(parse_qs(target.query).get("c", [""])[0])
+                return
+            if target.path != "/":
                 raise Rejected(404, "Not found.")
-            supplied = parse_qs(path.query).get("t", [""])[0]
-            self._check_token(supplied or None)
-            self._send(200, _INDEX.read_bytes(), "text/html; charset=utf-8")
+            self._check_token(parse_qs(target.query).get("t", [""])[0])
+            page, script_src = _index_page()
+            self._send(200, page, "text/html; charset=utf-8", script_src=script_src)
         except Rejected as e:
             self._send_error_json(e)
 
+    def _launch(self, code: str) -> None:
+        """Trade the single-use code for the page URL that carries the token.
+
+        The code reaches the browser through its command line, which any local
+        user can read and try to use first: only a known peer may redeem it.
+        """
+        if not self._peer_trusted:
+            raise Rejected(403, "Open the link printed in the terminal instead.")
+        if not cast(Server, self.server).redeem_launch_code(code):
+            raise Rejected(
+                403, "This link was already used or has expired: open the one in the terminal."
+            )
+        self.send_response(303)
+        self.send_header("Location", f"/?t={self.token}")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+
     def do_POST(self) -> None:  # noqa: N802
         try:
+            self._check_peer()
             self._check_host()
-            if urlsplit(self.path).path != "/api/run":
+            if self._split_target().path != "/api/run":
                 raise Rejected(404, "Not found.")
             self._check_token(self.headers.get("X-Wayparam-Token"))
             cfg = config_from_request(self._read_json())
@@ -295,9 +368,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_error_json(Rejected(400, "Could not build a run from that request."))
             return
 
+        # A slow reader is legitimate backpressure, not a stalled request.
+        self.connection.settimeout(None)
         self._stream_run(cfg)
+        self.connection.settimeout(self.timeout)
 
     # ---- the run itself -----------------------------------------------
+
+    def _client_gone(self) -> bool:
+        """Has the browser closed the connection? Never blocks."""
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return False
+            return not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+        except ValueError:
+            return False  # descriptor too large for select(): cannot tell
+
+    def _run(self, work: Coroutine[Any, Any, _T], *, has_files: bool = False) -> _T:
+        """Drive `work`, cancelling it as soon as nobody is there to read it.
+
+        Unless it still has result files to write: those are produced after the
+        collection, and closing the page must not lose them.
+
+        Writing to a closed socket fails too, but a run may go a long time
+        without writing: analyses collect everything before their first record,
+        and a search can be waiting on the archive or filtering everything out.
+        """
+
+        async def supervise() -> _T:
+            task = asyncio.ensure_future(work)
+            try:
+                while not (await asyncio.wait({task}, timeout=_DISCONNECT_POLL_S))[0]:
+                    if not has_files and self._client_gone():
+                        raise BrokenPipeError("client disconnected")
+                return task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        return asyncio.run(supervise())
 
     def _stream_run(self, cfg: RunConfig) -> None:
         self.send_response(200)
@@ -309,8 +421,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         def chunk(obj: dict) -> None:
             payload = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
-            self.wfile.write(b"%x\r\n" % len(payload) + payload + b"\r\n")
-            self.wfile.flush()
+            try:
+                self.wfile.write(b"%x\r\n" % len(payload) + payload + b"\r\n")
+                self.wfile.flush()
+            except OSError as exc:
+                # Closing a tab with data in flight shows up as a reset rather
+                # than a broken pipe; core.run only unwinds on the latter.
+                raise BrokenPipeError(str(exc)) from exc
 
         def on_record(rec: UrlRecord) -> None:
             # A write failure here means the browser navigated away or pressed
@@ -340,7 +457,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 }
             )
             if cfg.source_summary:
-                source_result = asyncio.run(run_source_summary(cfg))
+                source_result = self._run(run_source_summary(cfg), has_files=cfg.write_files)
                 write_source_summary_files(source_result, cfg)
                 for domain in cfg.domains:
                     summary = source_result.summaries.get(domain)
@@ -356,7 +473,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 stats = source_result.stats
                 errors = source_result.errors
             elif cfg.analysis:
-                history_result = asyncio.run(run_history(cfg))
+                history_result = self._run(run_history(cfg), has_files=cfg.write_files)
                 with closing(iter_analysis_output(history_result, cfg, cfg.analysis)) as records:
                     for record in records:
                         chunk(
@@ -370,7 +487,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 stats = history_result.stats
                 errors = history_result.errors
             else:
-                url_result = asyncio.run(run(cfg, on_record=on_record))
+                url_result = self._run(run(cfg, on_record=on_record))
                 stats = url_result.stats
                 errors = url_result.errors
             for st in stats:
@@ -385,6 +502,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 )
             for domain, exc in errors:
                 chunk({"type": "error", "domain": domain, "message": str(exc)})
+            for text in explanations(errors):
+                chunk({"type": "hint", "message": text})
             chunk({"type": "done"})
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
@@ -415,6 +534,38 @@ def format_http_authority(host: str, port: int) -> str:
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows this option lets other processes bind the same port.
+    allow_reuse_address = sys.platform != "win32"
+
+    _launch_code: tuple[str, float] | None = None
+    _launch_lock = threading.Lock()
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        # Not HTTPServer.server_bind(): it looks up the host name of the address,
+        # which nothing here uses and which can stall for seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
+
+    def new_launch_path(self) -> str:
+        """A path that opens the page once, without containing the token."""
+        code = secrets.token_urlsafe(24)
+        with self._launch_lock:
+            self._launch_code = (code, time.monotonic() + _LAUNCH_TTL_S)
+        return f"/launch?c={code}"
+
+    def redeem_launch_code(self, supplied: str) -> bool:
+        with self._launch_lock:
+            if self._launch_code is None:
+                return False
+            code, deadline = self._launch_code
+            if time.monotonic() > deadline or not secrets.compare_digest(
+                supplied.encode("utf-8", "replace"), code.encode("ascii")
+            ):
+                return False
+            self._launch_code = None
+            return True
 
     def handle_error(self, request, client_address) -> None:
         """Keep normal disconnects out of the terminal.
@@ -435,7 +586,7 @@ class IPv6Server(Server):
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765) -> tuple[Server, str]:
-    """Start the server and return it together with its one-time token."""
+    """Start the server and return it together with its per-process token."""
     token = secrets.token_urlsafe(24)
 
     class Bound(Handler):

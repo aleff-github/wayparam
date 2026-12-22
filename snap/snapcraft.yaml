@@ -16,7 +16,7 @@ description: |
   targets: it only queries public archive indexes.
 
   A local web interface is bundled as `wayparam.gui`. It listens on
-  127.0.0.1 and prints a URL containing a one-time token; open that URL
+  127.0.0.1 and prints a URL containing a per-run token; open that URL
   yourself, since a confined snap cannot launch the host browser.
 
   Note on confinement: this snap is strictly confined. It can read/write only

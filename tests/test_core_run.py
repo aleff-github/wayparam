@@ -15,6 +15,7 @@ import pytest
 from wayparam import core
 from wayparam.config import RunConfig, build_filter_options
 from wayparam.http import HttpConfig
+from wayparam.output import result_path
 from wayparam.providers.base import SourceRecord
 
 PAGE = "\n".join(
@@ -315,8 +316,8 @@ def test_provider_iterator_is_closed_when_the_consumer_goes_away(tmp_path, monke
 
 
 def test_output_filename_is_portable_for_ports_and_ipv6(tmp_path):
-    assert core._outfile_for(tmp_path, "example.com:8443", "txt").name == ("example.com%3A8443.txt")
-    assert core._outfile_for(tmp_path, "[2001:db8::1]:8443", "jsonl").name == (
+    assert result_path(tmp_path, "example.com:8443", "txt").name == ("example.com%3A8443.txt")
+    assert result_path(tmp_path, "[2001:db8::1]:8443", "jsonl").name == (
         "%5B2001%3Adb8%3A%3A1%5D%3A8443.jsonl"
     )
 

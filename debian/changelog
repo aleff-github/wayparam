@@ -1,3 +1,15 @@
+wayparam (1.1.0-1) noble; urgency=medium
+
+  * New upstream security and reliability release.
+  * Neutralize control characters and forged records in archived data.
+  * Give up privileges borrowed through sudo, doas or pkexec, and never write
+    results through links planted in the output directory.
+  * Web UI: refuse other local users, even with a valid token.
+  * Stay within the Wayback request limit by default, and explain in plain
+    language why a request failed and what to do.
+
+ -- Aleff <alessandro.greco.1@protonmail.com>  Tue, 22 Dec 2026 14:21:15 +0100
+
 wayparam (1.0.2-1) noble; urgency=medium
 
   * New upstream release.

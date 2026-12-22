@@ -13,22 +13,19 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import httpx
 
-from .. import __version__
-from ..http import HttpConfig, get_text, iter_lines
+from ..http import HttpConfig, get_text, is_archive_url, iter_lines
 from ..ratelimit import RateLimiter
+from ..textsafe import escape_controls
 from ..wayback import CdxOptions
 from .base import SourceName, SourceRecord
 
 COLLINFO_ENDPOINT = "https://index.commoncrawl.org/collinfo.json"
 INDEX_ROOT = "https://index.commoncrawl.org"
-_INDEX_RE = re.compile(r"^CC-MAIN-\d{4}-\d{2}$")
-_DEFAULT_UA = (
-    f"wayparam/{__version__} (Common Crawl index client; +https://github.com/aleff-github/wayparam)"
-)
+_INDEX_RE = re.compile(r"CC-MAIN-[0-9]{4}-[0-9]{2}")
 
 
 @dataclass(frozen=True)
@@ -100,8 +97,8 @@ class CommonCrawlProvider:
     ):
         self._options = options
         self._query = query
-        self._http = http if http.user_agent else replace(http, user_agent=_DEFAULT_UA)
-        self._rate_limiter = RateLimiter(options.rps) if options.rps > 0 else None
+        self._http = http
+        self._rate_limiter = RateLimiter(options.rps, service="commoncrawl")
         self._request_lock: asyncio.Lock | None = None
         self._resolve_lock: asyncio.Lock | None = None
         self._resolved: list[tuple[str, str]] | None = None
@@ -116,10 +113,6 @@ class CommonCrawlProvider:
             self._resolve_lock = asyncio.Lock()
         return self._resolve_lock
 
-    async def _before_request(self) -> None:
-        if self._rate_limiter:
-            await self._rate_limiter.wait()
-
     async def _get(
         self,
         client: httpx.AsyncClient,
@@ -128,13 +121,13 @@ class CommonCrawlProvider:
         params: list[tuple[str, str]] | None = None,
     ) -> str:
         async with self._request_guard():
-            await self._before_request()
             return await get_text(
                 client,
                 url,
                 params=params,
                 config=self._http,
                 empty_statuses={404},
+                rate_limiter=self._rate_limiter,
             )
 
     async def _stream(
@@ -145,13 +138,13 @@ class CommonCrawlProvider:
         params: list[tuple[str, str]],
     ) -> AsyncGenerator[str, None]:
         async with self._request_guard():
-            await self._before_request()
             lines = iter_lines(
                 client,
                 url,
                 params=params,
                 config=self._http,
                 empty_statuses={404},
+                rate_limiter=self._rate_limiter,
             )
             try:
                 async for line in lines:
@@ -184,6 +177,8 @@ class CommonCrawlProvider:
                 endpoint = first.get("cdx-api")
                 if not isinstance(index_id, str) or not isinstance(endpoint, str):
                     raise RuntimeError("Common Crawl latest collection has no usable CDX endpoint")
+                if not is_archive_url(endpoint):
+                    raise RuntimeError("Common Crawl advertised an endpoint outside its own domain")
                 latest = (index_id, endpoint)
 
             resolved: list[tuple[str, str]] = []
@@ -257,7 +252,9 @@ class CommonCrawlProvider:
                 async for line in lines:
                     record = parse_index_record(line)
                     if record is None:
-                        raise ValueError(f"Malformed Common Crawl index row: {line[:160]}")
+                        raise ValueError(
+                            f"Malformed Common Crawl index row: {escape_controls(line[:160])}"
+                        )
                     yield record
             finally:
                 await lines.aclose()

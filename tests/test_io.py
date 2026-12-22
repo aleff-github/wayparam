@@ -8,7 +8,7 @@ import io
 
 import pytest
 
-from wayparam.io import ensure_dir, normalize_domain, read_domains
+from wayparam.io import normalize_domain, read_domains
 
 LIST = """
 # a comment
@@ -74,10 +74,3 @@ def test_read_domains_propagates_a_missing_file(tmp_path):
     """The CLI turns this into a usage error; the reader itself must not hide it."""
     with pytest.raises(OSError):
         read_domains(str(tmp_path / "nope.txt"))
-
-
-def test_ensure_dir_is_idempotent(tmp_path):
-    target = tmp_path / "a" / "b"
-    ensure_dir(target)
-    ensure_dir(target)
-    assert target.is_dir()

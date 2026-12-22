@@ -318,8 +318,8 @@ def test_each_process_gets_a_distinct_token():
 
 def test_float_fields_survive_garbage():
     cfg = config_from_request({"domains": "example.com", "rps": "abc", "timeout": "soon"})
-    assert cfg.rps == 0.0
-    assert cfg.http.timeout_s == 30.0
+    assert cfg.rps == 0.4
+    assert cfg.http.timeout_s == 65.0
 
     cfg = config_from_request({"domains": "example.com", "rps": 2.5, "timeout": 5})
     assert cfg.rps == 2.5

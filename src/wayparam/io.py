@@ -27,10 +27,12 @@ def normalize_domain(value: str) -> str | None:
     except ValueError:
         return None
 
-    if not host:
+    # An inline comment leaves blanks after the host. Any other blank or control
+    # character cannot be part of a host, and would end up in the terminal.
+    host = host.strip().lower() if host else ""
+    if not host or not host.isprintable() or any(c.isspace() for c in host):
         return None
 
-    host = host.lower()
     if ":" in host:
         host = f"[{host}]"
 
@@ -60,7 +62,3 @@ def read_domains(path: str) -> list[str]:
         content = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
 
     return parse_domains(content)
-
-
-def ensure_dir(p: Path) -> None:
-    p.mkdir(parents=True, exist_ok=True)

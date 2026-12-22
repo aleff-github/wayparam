@@ -116,7 +116,7 @@ The public Common Crawl index is rate-limited. wayparam therefore:
 - serializes Common Crawl requests even when several domains are processed;
 - defaults to `--cc-rps 1`;
 - sends a descriptive wayparam User-Agent unless `--user-agent` overrides it;
-- retries HTTP 429/503 responses using the normal backoff logic.
+- retries 503 responses with backoff, and pauses for a minute after a 429.
 
 Common Crawl advises clients to sleep between API calls, avoid simultaneous
 threads from one IP, use HTTPS, and avoid proxy networks. If a proxy is

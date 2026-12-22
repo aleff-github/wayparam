@@ -95,7 +95,7 @@ def test_pagination_defaults_to_the_lossless_mode():
     parser = cli.build_arg_parser()
     cfg = cli.build_config(parser.parse_args(["-d", "example.com"]))
     assert cfg.cdx.pagination == "auto"
-    assert cfg.cdx.block_size == 100
+    assert cfg.cdx.block_size == 9
 
 
 def test_page_size_is_an_alias_for_limit():

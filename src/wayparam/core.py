@@ -11,20 +11,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import TypeVar
 
 import httpx
 
 from .config import RunConfig
 from .filters import filter_and_canonicalize
+from .http import refuse_foreign_request
 from .output import UrlRecord, now_utc_iso, open_outfile, result_path, write_record
 from .providers import UrlProvider, build_providers
 
 log = logging.getLogger("wayparam")
+
+_T = TypeVar("_T")
 
 RecordCallback = Callable[[UrlRecord], None]
 
@@ -82,19 +84,54 @@ class Budget:
         return True
 
 
-def client_kwargs(proxy: str | None, limits: httpx.Limits) -> dict:
-    """Support httpx 'proxy' (new) and 'proxies' (old) without pinning versions."""
-    kwargs: dict = {"limits": limits, "follow_redirects": True}
-    if not proxy:
-        return kwargs
+def open_client(cfg: RunConfig) -> httpx.AsyncClient:
+    """The HTTP client shared by every domain of one run."""
+    return httpx.AsyncClient(
+        proxy=cfg.http.proxy,
+        limits=httpx.Limits(
+            max_connections=max(10, cfg.concurrency * 4),
+            max_keepalive_connections=max(10, cfg.concurrency * 2),
+        ),
+        follow_redirects=True,
+        event_hooks={"request": [refuse_foreign_request]},
+    )
 
+
+async def for_each_domain(
+    cfg: RunConfig, worker: Callable[[str], Awaitable[_T]]
+) -> list[tuple[str, _T | Exception]]:
+    """Run `worker` for every domain, at most cfg.concurrency at a time.
+
+    One failing domain is returned as its exception and does not affect the
+    others. BrokenPipeError is different: the consumer is gone, so whatever the
+    remaining domains would still download, or truncate on disk, is wasted.
+    They are cancelled before it propagates.
+    """
+    results: dict[int, tuple[str, _T | Exception]] = {}
+    pending = iter(enumerate(cfg.domains))
+
+    async def drain() -> None:
+        # Shared by all of them: a list may hold far more domains than it is
+        # reasonable to create tasks for up front.
+        for index, domain in pending:
+            try:
+                results[index] = (domain, await worker(domain))
+            except BrokenPipeError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported per domain
+                results[index] = (domain, exc)
+
+    tasks = [
+        asyncio.create_task(drain()) for _ in range(min(max(1, cfg.concurrency), len(cfg.domains)))
+    ]
     try:
-        params = inspect.signature(httpx.AsyncClient).parameters
-        kwargs["proxy" if "proxy" in params else "proxies"] = proxy
-    except Exception:
-        # Fallback: try the new name first
-        kwargs["proxy"] = proxy
-    return kwargs
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return [results[index] for index in range(len(cfg.domains))]
 
 
 def fingerprint(url: str) -> int:
@@ -114,13 +151,6 @@ def fingerprint(url: str) -> int:
     wants to persist or compare these.
     """
     return int.from_bytes(hashlib.blake2b(url.encode("utf-8"), digest_size=16).digest(), "big")
-
-
-def _outfile_for(outdir: Path, domain: str, out_format: str) -> Path:
-    # A target may include a port or a bracketed IPv6 literal. Characters such
-    # as ":" are legal in POSIX filenames but not on Windows, so encode only
-    # the filename-unsafe parts while keeping ordinary domains readable.
-    return result_path(outdir, domain, "jsonl" if out_format == "jsonl" else "txt")
 
 
 async def _process_domain(
@@ -143,11 +173,10 @@ async def _process_domain(
     kept = 0
     complete = True
     errors: list[Exception] = []
-    seen: set[int] = set()
-    seen_by_source: set[tuple[str, int]] = set()
+    seen: set[int | tuple[str, int]] = set()
 
     out_fh = (
-        open_outfile(_outfile_for(cfg.outdir, domain, cfg.out_format)) if cfg.write_files else None
+        open_outfile(result_path(cfg.outdir, domain, cfg.out_format)) if cfg.write_files else None
     )
 
     try:
@@ -170,15 +199,10 @@ async def _process_domain(
                         continue
 
                     fp = fingerprint(canon)
-                    if cfg.provenance:
-                        source_key = (item.source, fp)
-                        if source_key in seen_by_source:
-                            continue
-                        seen_by_source.add(source_key)
-                    else:
-                        if fp in seen:
-                            continue
-                        seen.add(fp)
+                    key = (item.source, fp) if cfg.provenance else fp
+                    if key in seen:
+                        continue
+                    seen.add(key)
 
                     if not budget.take():
                         complete = False
@@ -203,7 +227,9 @@ async def _process_domain(
                 raise
             except Exception as exc:  # noqa: BLE001 - one source may fail while another works
                 complete = False
-                errors.append(RuntimeError(f"{provider.name}: {exc}"))
+                error = RuntimeError(f"{provider.name}: {exc}")
+                error.__cause__ = exc  # keeps the reason available to explain()
+                errors.append(error)
             finally:
                 try:
                     await records.aclose()
@@ -237,41 +263,32 @@ async def run(
     if cfg.write_files:
         cfg.outdir.mkdir(parents=True, exist_ok=True)
 
-    limits = httpx.Limits(
-        max_connections=max(10, cfg.concurrency * 4),
-        max_keepalive_connections=max(10, cfg.concurrency * 2),
-    )
-    sem = asyncio.Semaphore(max(1, cfg.concurrency))
     budget = Budget(cfg.max_results)
     providers = build_providers(cfg)
 
-    async def guarded(domain: str) -> tuple[DomainStats, list[Exception]]:
-        async with sem:
-            if budget.exhausted:
-                # The cap was reached while this domain waited its turn; there
-                # is nothing to fetch it for.
-                return DomainStats(domain=domain, fetched=0, kept=0, complete=False), []
-            return await _process_domain(
-                domain,
-                cfg,
-                client=client,
-                providers=providers,
-                on_record=on_record,
-                on_progress=on_progress,
-                budget=budget,
-            )
+    async def worker(domain: str) -> tuple[DomainStats, list[Exception]]:
+        if budget.exhausted:
+            # The cap was reached while this domain waited its turn; there is
+            # nothing to fetch it for.
+            return DomainStats(domain=domain, fetched=0, kept=0, complete=False), []
+        return await _process_domain(
+            domain,
+            cfg,
+            client=client,
+            providers=providers,
+            on_record=on_record,
+            on_progress=on_progress,
+            budget=budget,
+        )
 
-    async with httpx.AsyncClient(**client_kwargs(cfg.http.proxy, limits)) as client:
-        tasks = [asyncio.create_task(guarded(d)) for d in cfg.domains]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+    async with open_client(cfg) as client:
+        results = await for_each_domain(cfg, worker)
 
     out = RunResult()
-    for domain, r in zip(cfg.domains, results):
-        if isinstance(r, BrokenPipeError):
-            raise r
-        if isinstance(r, BaseException):
+    for domain, r in results:
+        if isinstance(r, Exception):
             # Nothing came back at all: no stats to report for this domain.
-            out.errors.append((domain, r))  # type: ignore[arg-type]
+            out.errors.append((domain, r))
             continue
         stats, errors = r
         out.stats.append(stats)

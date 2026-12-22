@@ -61,15 +61,17 @@ live API, paging one query 18 ways lost 15 of 4684 URLs.
 
 ### Block paging (used by `auto` for multi-page results)
 `showNumPages` + `page`/`pageSize` walks the *index* in fixed blocks instead,
-and is lossless with `collapse`. Two things about it are easy to get wrong:
+and is lossless with `collapse`. Three things about it are easy to get wrong:
 
+- a page is a number of index blocks (about 6000 captures each), not of results;
+  Internet Archive recommends at most 9 per request
 - the page count must be requested **without** `output`/`fl`; with them the
   endpoint answers `-`, which reads as "pagination unavailable" and silently
   sends the run down the lossy path
 - the block count follows the size of the domain's index, not the size of the
   filtered result, so a narrow `--from`/`--to` window does not make it cheaper
 
-That second point is why the default is `auto` rather than `blocks`: one
+The last point is why the default is `auto` rather than `blocks`: one
 resumeKey-shaped probe settles whether the result even spans pages. If it does
 not — the common case — there is no boundary, nothing can be lost, and the run
 is done in a single request.
@@ -104,12 +106,15 @@ entry. Reaching a million entries takes an enormous domain, or `--all-urls`.
 
 ### Resilience
 `get_text()` performs:
-- retries on transient errors and HTTP status errors
-- exponential backoff
-- special handling for 429/503
-- includes final `status=...` or `no-status` in the raised error message
+- retries on transport errors, 408, 425, 429 and 5xx; other statuses fail at once
+- exponential backoff, half of it random, or the server's `Retry-After` up to a cap
+- a rate-limiter slot for every attempt, not only the first
+- after a 429, a pause for *every* request to that service, and one more attempt
+- once a service has clearly failed, no attempts for the remaining domains
+- the final status, or the kind of connection failure, in the raised error
 
-This makes troubleshooting much easier in real-world environments (VPNs, flaky networks).
+`wayparam.diagnostics` classifies each failure and holds both the explanations
+shown to users and the sources for the limits they mention.
 
 ---
 
@@ -155,4 +160,6 @@ Formats:
 
 ## `wayparam.ratelimit`
 
-A small async rate limiter that enforces a global RPS limit across all tasks.
+A small async rate limiter. Archives count requests per IP address, so limiters
+for the same service share one schedule within the process, across concurrent
+domains and across simultaneous runs of the web UI.

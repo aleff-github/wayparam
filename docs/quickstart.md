@@ -42,9 +42,9 @@ wayparam -d example.com --stdout --no-files
 wayparam -d example.com --stdout --no-files --format jsonl
 ```
 
-### Be gentle with Wayback (recommended with VPNs)
+### Several domains (one run keeps within Wayback's request limit)
 ```bash
-wayparam -d example.com --rps 1 --concurrency 2
+wayparam -l domains.txt
 ```
 
 ### Query Common Crawl

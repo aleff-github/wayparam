@@ -207,6 +207,9 @@ Example:
 wayparam -d example.com --cooccurrence --format jsonl --stdout --no-files
 ```
 
+Endpoints with more than 100 distinct parameters are left out, and at
+most 500,000 distinct pairs are reported per domain, both with a warning.
+
 Pairs are descriptive archive-index evidence only. Their presence or frequency
 does not imply dependency between parameters, exploitability or current live
 behavior.

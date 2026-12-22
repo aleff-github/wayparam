@@ -1,4 +1,4 @@
-.TH WAYPARAM-GUI 1 "December 2026" "wayparam 1.0.2" "User Commands"
+.TH WAYPARAM-GUI 1 "December 2026" "wayparam 1.1.0" "User Commands"
 .SH NAME
 wayparam\-gui \- local web interface for wayparam
 .SH SYNOPSIS
@@ -10,8 +10,8 @@ serves a small web interface for
 .BR wayparam (1)
 and streams results to the browser as they are found.
 .PP
-On startup it prints a URL containing a one\-time token to standard error and
-opens it in a browser:
+On startup it prints a URL containing a per\-run token to standard error and
+opens the page in a browser, without exposing the token in the process list:
 .PP
 .RS
 wayparam UI: http://127.0.0.1:8765/?t=<token>
@@ -23,7 +23,15 @@ binds to the loopback interface only, requires the token on every request, and
 rejects requests whose
 .B Host
 header is not the address it is listening on, which defends against DNS
-rebinding. Binding to any other address is refused.
+rebinding. Binding to any other address is refused. On Linux, connections from
+other users of the same machine are refused as well, even with a valid token.
+.PP
+Started through
+.BR sudo (8),
+.B doas
+or
+.BR pkexec ,
+it continues as the calling user: it needs no privileges.
 .PP
 To use it from another machine, forward the port instead:
 .PP

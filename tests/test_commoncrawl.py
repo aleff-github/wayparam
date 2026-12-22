@@ -213,7 +213,7 @@ def test_default_commoncrawl_user_agent_is_descriptive():
     _collect(handler)
     assert seen
     assert all(value.startswith("wayparam/") for value in seen)
-    assert all("Common Crawl index client" in value for value in seen)
+    assert all("github.com/aleff-github/wayparam" in value for value in seen)
 
 
 def test_invalid_explicit_index_is_rejected():

@@ -229,6 +229,11 @@ Report unordered pairs of parameter names observed together on normalized
 archived endpoints. Each record contains normalized URL count, distinct route
 count, accepted capture count and first/last seen timestamps.
 
+Endpoints with more than 100 distinct parameters are left out, with a warning:
+the number of pairs grows quadratically, and one crafted archived URL could
+otherwise exhaust memory. For the same reason at most 500,000 distinct pairs are
+reported per domain, also with a warning.
+
 This view is descriptive only: it does not infer parameter dependency, risk or
 exploitability.
 
@@ -311,7 +316,7 @@ mechanisms and **they are not equivalent**:
 **Default:** `auto` — send one `resume`-style request; if the whole result came
 back in it there is no page boundary, so nothing can be lost and the run stops
 there for the price of a single request. Only when that first response carries a
-`resumeKey` does wayparam restart through the block API, which costs one extra
+`resumeKey`, or the archive cannot answer it in time, does wayparam restart through the block API, which costs one extra
 request but is exact.
 
 Measured against the live API on the same query, paged 18 ways:
@@ -330,11 +335,11 @@ query (it answers `-`), wayparam says so and falls back to `resume`.
 ### `--block-size N`
 CDX index blocks per request in block mode.
 
-**Default:** 100
+**Default:** 9, the most that the Internet Archive recommends. A block holds
+about 6000 captures.
 
-Larger values mean fewer requests but slower, heavier responses, and the first
-results only appear once one arrives — a single block page can be tens of
-megabytes. Smaller values stream sooner at the cost of more requests.
+Larger values mean fewer requests but slower, heavier responses, and the archive
+gives no guarantees for them. Smaller values help when it answers `504`.
 
 ### `--limit N`, `--page-size N`
 These are aliases. They control how many CDX rows to ask for per request **in `resume` mode**. This is a page
@@ -474,27 +479,33 @@ wayparam -l domains.txt --concurrency 10
 ```
 
 ### `--rps FLOAT`
-Global requests-per-second limit to the Wayback CDX API. Must be 0 or greater.
+Requests per second to the Wayback CDX API, for the whole run and retries included. Must be 0 or greater.
 
-**Default:** `0` (unlimited)
+**Default:** `0.4`, that is 24 requests per minute
 
-Example (recommended with VPN/proxies):
+The Internet Archive allows about 30 requests per minute for each IP address and
+asks clients to stay at 80% of that. Going over is answered with `429`, and
+insisting gets the address blocked for an hour or more. Values above `0.5`, and
+`0` (no limit), print a warning.
+
+Go slower when others use the archive from the same address:
 ```bash
-wayparam -d example.com --rps 1
+wayparam -d example.com --rps 0.2
 ```
 
 ### `--timeout SECONDS`
-HTTP timeout. Must be greater than 0.
+How long to wait for data. Must be greater than 0. Opening a connection is never
+given more than 15 seconds.
 
-**Default:** `30`
-
-Example:
-```bash
-wayparam -d example.com --timeout 10
-```
+**Default:** `65`: the archive's own gateway gives up after 60 seconds, and
+leaving earlier only makes the server work on an answer nobody will read.
 
 ### `--retries N`
-Number of retry attempts on transient failures. Must be 0 or greater.
+Number of retry attempts on transient failures (connection errors, 408, 425, 429 and 5xx responses). Other error responses are reported immediately. Must be 0 or greater.
+
+After a `429`, every request waits for the time the archive asks for, or one
+minute, and there is a single further attempt. When a service keeps failing,
+the remaining domains are not attempted.
 
 **Default:** `4`
 
@@ -512,6 +523,9 @@ Example:
 ```bash
 wayparam -d example.com --proxy http://127.0.0.1:8080
 ```
+
+Command lines are visible to other users of the machine. For a proxy that needs
+credentials, set the `HTTPS_PROXY` environment variable instead.
 
 ### `--user-agent STR`
 Override the User-Agent header.

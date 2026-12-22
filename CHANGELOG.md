@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.0
+
+Security and reliability release; upgrading is recommended. What may need attention:
+- Runs over many domains take longer, because requests to Wayback now stay within its limit. `--rps 0` restores the old behaviour, at the risk of a block
+- `sudo wayparam` continues as the calling user, and `sudo -u ACCOUNT wayparam` is refused: see the documentation for the deliberate way to do it
+- Existing result files that are symbolic or hard links are no longer overwritten
+
+Security:
+- Archived data can no longer inject terminal escape sequences or forge records: control characters, line separators and bidirectional controls are percent-encoded in URLs and TXT fields and `\u`-escaped in JSONL. Index rows are split on LF only
+- Requests are restricted to HTTPS `archive.org` and `commoncrawl.org` hosts; redirects or advertised endpoints pointing elsewhere are refused
+- `--cooccurrence` and `--report` skip endpoints with more than 100 parameters, with a warning: one crafted 15 KB URL used to need over 1.6 GB. The number of distinct pairs is capped at 500,000 per domain. Index rows are limited to 1 Mi characters
+- A `sudo`, `doas` or `pkexec` rule for wayparam no longer lends the target user's file access: started as root, both commands continue as the calling user before reading or writing anything; started as another unprivileged account or with a borrowed group, they refuse. This closes reading root-only files through `--list` and creating or overwriting files through `--outdir`
+- Result files are never written through symbolic links, hard links or special files planted in the output directory
+- Web UI: on Linux, connections from other local users are refused even with a valid token
+- Web UI: the token is no longer visible to other local users in the browser's command line
+- Web UI: URLs name the bound address instead of `localhost`, where another user could be listening on `::1`; running as root prints a warning
+- Web UI: stricter Content-Security-Policy, `Referrer-Policy: no-referrer`, a timeout for stalled requests, and malformed requests get an error response instead of a traceback
+- An invalid `--proxy` is a usage error that never prints the credentials it contains
+
+Archive limits:
+- Wayback requests are limited to 24 per minute by default (`--rps 0.4`). The Internet Archive allows about 30 per minute for each IP address and blocks clients that ignore it; wayparam had no limit by default. Runs over many domains take longer as a consequence
+- After a 429, all requests pause for as long as the archive asks, or one minute, and there is one further attempt. `Retry-After` used to be cut to 12 seconds
+- When a service is offline or asks to stop, the remaining domains are no longer attempted
+- Failures are explained in plain language: what happened, why, and what to do, for each cause (rate limit, service offline, query too slow, firewall block, excluded site, DNS, TLS, proxy...), in the web UI too. Every failure used to be blamed on a VPN
+- The command line lists the domains whose results are missing or incomplete
+- A query that is too slow for one page is read in blocks instead of being repeated
+- `--block-size` defaults to 9 instead of 100, and `--timeout` to 65 seconds instead of 30, following how the archive works
+- Wayback requests identify themselves as wayparam instead of a random browser
+
+Performance:
+- Filtering and canonicalizing URLs takes about half the time, a whole run 35-50% less
+- Very long domain lists no longer create one task per domain up front
+- Web UI: large result sets are rendered in batches instead of forcing a layout per record
+
+Fixed:
+- A URL with an unpaired surrogate no longer aborts a Common Crawl domain
+- Permanent HTTP errors such as 400 or 403 are reported at once instead of being retried
+- Retries now respect `--rps` and `--cc-rps`
+- Pressing Stop or closing the page cancels every web UI run promptly, including analyses, unless result files are still to be written; a closed pipe cancels the remaining domains
+- An unwritable output directory is reported without a traceback
+- Redirected output is always UTF-8: on Windows, or under another locale, an archived URL with non-ASCII characters used to abort the domain or the program
+- A last row that is not an HTTP URL, such as `dns:example.com`, is no longer mistaken for a pagination cursor and lost
+- An unusable `--user-agent` is a usage error
+- Hosts containing blanks or control characters are rejected; inline comments after a host are accepted
+- The web UI no longer performs a reverse DNS lookup at startup
+
+Removed:
+- Unused internals: `io.ensure_dir`, `core.client_kwargs` with its support for httpx versions older than the required 0.26, and the stray `targets.txt`
+
 ## 1.0.2
 - Clarified the license as GNU GPL version 3 only (`GPL-3.0-only`) everywhere it is stated: SPDX headers, package metadata, README, manpage and Debian copyright. Earlier releases mixed the deprecated `GPL-3.0` identifier with an "or any later version" notice; the license text itself is unchanged
 

@@ -100,8 +100,8 @@ def test_analysis_file_and_display_generated_once(tmp_path, monkeypatch, mode, f
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), "nan", "inf"])
 def test_gui_nonfinite_values_use_defaults(value):
     cfg = config_from_request({"domains": "example.com", "rps": value, "timeout": value})
-    assert cfg.rps == 0.0
-    assert cfg.http.timeout_s == 30.0
+    assert cfg.rps == 0.4
+    assert cfg.http.timeout_s == 65.0
 
 
 @pytest.mark.parametrize("fmt", ["txt", "jsonl"])

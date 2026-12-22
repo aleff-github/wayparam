@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
-from .normalize import NormalizeOptions, _canonicalize_parts
+from .normalize import NormalizeOptions, _canonicalize_parts, clean_url
 
 DEFAULT_EXT_BLACKLIST = {
     ".7z",
@@ -78,8 +77,22 @@ def is_boring(url: str, opt: FilterOptions) -> bool:
     return _is_boring_path(path, opt)
 
 
+def _path_suffix(path: str) -> str:
+    """Lower-cased extension of the last path segment, "" when there is none.
+
+    Runs on every archived row. PurePosixPath(path).suffix is several times
+    slower, and its answer for names such as "a." depends on the Python version.
+    """
+    name = path.rpartition("/")[2]
+    if name in ("", "."):
+        # Like pathlib, look through trailing "/" and "/." segments.
+        name = next((seg for seg in reversed(path.split("/")) if seg not in ("", ".")), "")
+    dot = name.rfind(".")
+    return name[dot:].lower() if 0 < dot < len(name) - 1 else ""
+
+
 def _is_boring_path(path: str, opt: FilterOptions) -> bool:
-    ext = PurePosixPath(path).suffix.lower()
+    ext = _path_suffix(path)
 
     if ext:
         # A whitelist is an exhaustive statement of what to keep, so it
@@ -106,9 +119,9 @@ def filter_and_canonicalize(
         parts = urlsplit(url)
         if _is_boring_path(parts.path, filters):
             return None
-        stripped = url.strip()
-        if stripped != url:
-            parts = urlsplit(stripped)
+        cleaned = clean_url(url)
+        if cleaned != url:
+            parts = urlsplit(cleaned)
     except ValueError:
         return None
     return _canonicalize_parts(parts, normalize)

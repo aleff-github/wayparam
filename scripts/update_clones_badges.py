@@ -2,8 +2,9 @@
 import json
 import os
 import pathlib
+import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 
 API_VERSION = "2022-11-28"
 
@@ -81,7 +82,7 @@ def main():
 
     # Log utile
     print(
-        f"Updated: 14d={count_14d} uniques={uniques_14d} total_tracked={total_tracked} points={len(points)} at {datetime.utcnow().isoformat()}Z"
+        f"Updated: 14d={count_14d} uniques={uniques_14d} total_tracked={total_tracked} points={len(points)} at {datetime.now(timezone.utc).isoformat()}"
     )
 
 

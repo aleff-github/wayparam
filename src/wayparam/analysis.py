@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import sys
 from collections import Counter
 from collections.abc import Generator, Iterator
 from contextlib import ExitStack, suppress
@@ -14,22 +14,31 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations, islice
 from pathlib import Path
 from tempfile import TemporaryFile
-from urllib.parse import SplitResult, parse_qsl, urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
 from . import __version__
 from .config import AnalysisMode, RunConfig, TimelineGranularity
-from .core import Budget, DomainStats, ProgressCallback, client_kwargs
+from .core import Budget, DomainStats, ProgressCallback, for_each_domain, open_client
 from .filters import filter_and_canonicalize
-from .output import OutputFormat, open_outfile, result_path
+from .normalize import query_names
+from .output import OutputFormat, json_line, open_outfile, result_path
 from .ratelimit import RateLimiter
+from .textsafe import escape_controls
 from .wayback import CaptureRecord, iter_captures
 
 log = logging.getLogger("wayparam")
 
 _PROGRESS_EVERY = 1000
 REPORT_SCHEMA = "wayparam-evidence-report/v1"
+# n parameters make n*(n-1)/2 pairs. Real endpoints have a few dozen at most,
+# but a single archived 15 KB URL can carry 2000, which is two million pairs
+# and well over a gigabyte. Such an endpoint is left out of the pair analysis.
+MAX_PAIR_PARAMETERS = 100
+# A series of crafted URLs just below that limit adds up too. At ~850 bytes per
+# pair this keeps the table around 400 MB.
+MAX_PAIRS = 500_000
 
 
 def _min_ts(current: str | None, candidate: str | None) -> str | None:
@@ -67,7 +76,8 @@ class EndpointHistory:
         if capture.mime_type:
             self.mime_types[capture.mime_type] += 1
         if capture.timestamp and len(capture.timestamp) >= 6:
-            self.capture_months.add(capture.timestamp[:6])
+            # Interned: a few hundred distinct months, held by every endpoint.
+            self.capture_months.add(sys.intern(capture.timestamp[:6]))
 
 
 @dataclass
@@ -122,7 +132,7 @@ class PathTopology:
         self.first_seen = _min_ts(self.first_seen, endpoint.first_seen)
         self.last_seen = _max_ts(self.last_seen, endpoint.last_seen)
 
-        names = tuple(sorted({key for key, _ in parse_qsl(parts.query, keep_blank_values=True)}))
+        names = tuple(sorted(query_names(parts.query)))
         self.parameters.update(names)
         variant = self.parameter_sets.get(names)
         if variant is None:
@@ -175,10 +185,7 @@ class DomainHistory:
     def parameters(self) -> dict[str, ParameterHistory]:
         params: dict[str, ParameterHistory] = {}
         for endpoint in self.endpoints.values():
-            names = {
-                key for key, _ in parse_qsl(urlsplit(endpoint.url).query, keep_blank_values=True)
-            }
-            for name in names:
+            for name in query_names(urlsplit(endpoint.url).query):
                 item = params.get(name)
                 if item is None:
                     item = ParameterHistory(parameter=name)
@@ -189,19 +196,42 @@ class DomainHistory:
     def cooccurrence(self) -> list[dict]:
         """Aggregate unordered parameter pairs observed on the same archived endpoint."""
         pairs: dict[tuple[str, str], ParameterPairHistory] = {}
+        skipped = 0
+        truncated = False
 
         for endpoint in self.endpoints.values():
             parts = urlsplit(endpoint.url)
-            names = sorted({key for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
+            names = sorted(query_names(parts.query))
+            if len(names) > MAX_PAIR_PARAMETERS:
+                skipped += 1
+                continue
             route = (parts.netloc, parts.path or "/")
             for left, right in combinations(names, 2):
                 key = (left, right)
                 item = pairs.get(key)
                 if item is None:
+                    if len(pairs) >= MAX_PAIRS:
+                        truncated = True
+                        continue
                     item = ParameterPairHistory(left=left, right=right)
                     pairs[key] = item
                 item.add_endpoint(endpoint, route=route)
 
+        if truncated:
+            log.warning(
+                "%s: more than %d distinct parameter pairs; the co-occurrence analysis "
+                "covers the first ones only.",
+                self.domain,
+                MAX_PAIRS,
+            )
+        if skipped:
+            log.warning(
+                "%s: %d endpoint(s) with more than %d parameters left out of the "
+                "co-occurrence analysis.",
+                self.domain,
+                skipped,
+                MAX_PAIR_PARAMETERS,
+            )
         return [
             {
                 "type": "cooccurrence",
@@ -293,9 +323,7 @@ class DomainHistory:
             if not any(month.startswith(period) for month in endpoint.capture_months):
                 continue
             urls.add(endpoint.url)
-            parameters.update(
-                key for key, _ in parse_qsl(urlsplit(endpoint.url).query, keep_blank_values=True)
-            )
+            parameters.update(query_names(urlsplit(endpoint.url).query))
         return urls, parameters
 
     def changes(self, baseline: str, comparison: str) -> list[dict]:
@@ -373,9 +401,7 @@ class DomainHistory:
 
         for endpoint in self.endpoints.values():
             endpoint_periods = {period(month) for month in endpoint.capture_months}
-            names = {
-                key for key, _ in parse_qsl(urlsplit(endpoint.url).query, keep_blank_values=True)
-            }
+            names = query_names(urlsplit(endpoint.url).query)
             for bucket in endpoint_periods:
                 urls[bucket] += 1
                 params_by_period.setdefault(bucket, set()).update(names)
@@ -484,38 +510,29 @@ async def run_history(
     on_progress: ProgressCallback | None = None,
 ) -> HistoryRunResult:
     """Collect capture-level metadata and aggregate it per normalized endpoint."""
-    limits = httpx.Limits(
-        max_connections=max(10, cfg.concurrency * 4),
-        max_keepalive_connections=max(10, cfg.concurrency * 2),
-    )
-    rate_limiter = RateLimiter(cfg.rps) if cfg.rps > 0 else None
-    sem = asyncio.Semaphore(max(1, cfg.concurrency))
+    rate_limiter = RateLimiter(cfg.rps, service="wayback")
     budget = Budget(cfg.max_results)
 
-    async def guarded(domain: str):
-        async with sem:
-            if budget.exhausted:
-                empty = DomainHistory(domain=domain)
-                return DomainStats(domain, 0, 0, complete=False), empty, None
-            return await _process_domain(
-                domain,
-                cfg,
-                client=client,
-                rate_limiter=rate_limiter,
-                on_progress=on_progress,
-                budget=budget,
-            )
+    async def worker(domain: str) -> tuple[DomainStats, DomainHistory, Exception | None]:
+        if budget.exhausted:
+            empty = DomainHistory(domain=domain)
+            return DomainStats(domain, 0, 0, complete=False), empty, None
+        return await _process_domain(
+            domain,
+            cfg,
+            client=client,
+            rate_limiter=rate_limiter,
+            on_progress=on_progress,
+            budget=budget,
+        )
 
-    async with httpx.AsyncClient(**client_kwargs(cfg.http.proxy, limits)) as client:
-        tasks = [asyncio.create_task(guarded(domain)) for domain in cfg.domains]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+    async with open_client(cfg) as client:
+        results = await for_each_domain(cfg, worker)
 
     out = HistoryRunResult()
-    for domain, result in zip(cfg.domains, results):
-        if isinstance(result, BrokenPipeError):
-            raise result
-        if isinstance(result, BaseException):
-            out.errors.append((domain, result))  # type: ignore[arg-type]
+    for domain, result in results:
+        if isinstance(result, Exception):
+            out.errors.append((domain, result))
             continue
 
         stats, history, error = result
@@ -650,19 +667,15 @@ def report_records(
 
     out = [manifest]
     for section in sections:
-        for record in records_for(
-            history,
-            section,
-            timeline_granularity=timeline_granularity,
-            compare_periods=compare_periods,
-        ):
-            out.append(
-                {
-                    "type": "report_record",
-                    "section": section,
-                    "record": record,
-                }
+        out.extend(
+            {"type": "report_record", "section": section, "record": record}
+            for record in records_for(
+                history,
+                section,
+                timeline_granularity=timeline_granularity,
+                compare_periods=compare_periods,
             )
+        )
     return out
 
 
@@ -672,43 +685,42 @@ def _compact_counter(value: dict[str, int]) -> str:
 
 def format_record(record: dict, fmt: OutputFormat) -> str:
     if fmt == "jsonl":
-        return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        return json_line(record, compact=True)
+    # Fields are escaped one by one, so that a TAB or newline decoded from an
+    # archived parameter name cannot pass for a separator.
+    return "\t".join(map(escape_controls, _txt_fields(record)))
 
+
+def _txt_fields(record: dict) -> list[str]:
     kind = record["type"]
     if kind in {"report_manifest", "report_record"}:
         raise ValueError("evidence reports require jsonl output")
     if kind == "history":
-        return "\t".join(
-            [
-                record["url"],
-                record["first_seen"] or "-",
-                record["last_seen"] or "-",
-                str(record["captures"]),
-                _compact_counter(record["status_codes"]),
-                _compact_counter(record["mime_types"]),
-            ]
-        )
+        return [
+            record["url"],
+            record["first_seen"] or "-",
+            record["last_seen"] or "-",
+            str(record["captures"]),
+            _compact_counter(record["status_codes"]),
+            _compact_counter(record["mime_types"]),
+        ]
     if kind == "param":
-        return "\t".join(
-            [
-                record["parameter"],
-                str(record["endpoints"]),
-                str(record["captures"]),
-                record["first_seen"] or "-",
-                record["last_seen"] or "-",
-            ]
-        )
+        return [
+            record["parameter"],
+            str(record["endpoints"]),
+            str(record["captures"]),
+            record["first_seen"] or "-",
+            record["last_seen"] or "-",
+        ]
     if kind == "timeline":
-        return "\t".join(
-            [
-                record["period"],
-                str(record["captures"]),
-                str(record["unique_urls"]),
-                str(record["new_urls"]),
-                str(record["unique_parameters"]),
-                str(record["new_parameters"]),
-            ]
-        )
+        return [
+            record["period"],
+            str(record["captures"]),
+            str(record["unique_urls"]),
+            str(record["new_urls"]),
+            str(record["unique_parameters"]),
+            str(record["new_parameters"]),
+        ]
     if kind == "topology":
         parameter_sets = (
             ";".join(
@@ -717,74 +729,64 @@ def format_record(record: dict, fmt: OutputFormat) -> str:
             )
             or "-"
         )
-        return "\t".join(
-            [
-                record["host"],
-                record["path"],
-                ",".join(record["schemes"]) or "-",
-                str(record["captures"]),
-                str(record["unique_urls"]),
-                str(record["unique_parameters"]),
-                ",".join(record["parameters"]) or "-",
-                str(len(record["parameter_sets"])),
-                parameter_sets,
-                record["first_seen"] or "-",
-                record["last_seen"] or "-",
-            ]
-        )
+        return [
+            record["host"],
+            record["path"],
+            ",".join(record["schemes"]) or "-",
+            str(record["captures"]),
+            str(record["unique_urls"]),
+            str(record["unique_parameters"]),
+            ",".join(record["parameters"]) or "-",
+            str(len(record["parameter_sets"])),
+            parameter_sets,
+            record["first_seen"] or "-",
+            record["last_seen"] or "-",
+        ]
     if kind == "cooccurrence":
-        return "\t".join(
-            [
-                record["parameters"][0],
-                record["parameters"][1],
-                str(record["unique_urls"]),
-                str(record["routes"]),
-                str(record["captures"]),
-                record["first_seen"] or "-",
-                record["last_seen"] or "-",
-            ]
-        )
+        return [
+            record["parameters"][0],
+            record["parameters"][1],
+            str(record["unique_urls"]),
+            str(record["routes"]),
+            str(record["captures"]),
+            record["first_seen"] or "-",
+            record["last_seen"] or "-",
+        ]
     if kind == "change_summary":
         urls = record["urls"]
         params = record["parameters"]
-        return "\t".join(
-            [
-                "summary",
-                record["baseline"],
-                record["comparison"],
-                f"urls={urls['baseline']}->{urls['comparison']}",
-                f"url_added={urls['added']}",
-                f"url_removed={urls['removed']}",
-                f"url_persisted={urls['persisted']}",
-                f"parameters={params['baseline']}->{params['comparison']}",
-                f"parameter_added={params['added']}",
-                f"parameter_removed={params['removed']}",
-                f"parameter_persisted={params['persisted']}",
-            ]
-        )
-    if kind == "change":
-        return "\t".join(
-            [
-                record["baseline"],
-                record["comparison"],
-                record["entity"],
-                record["status"],
-                record["value"],
-            ]
-        )
-    return "\t".join(
-        [
-            record["domain"],
-            f"captures={record['captures']}",
-            f"accepted={record['accepted_captures']}",
-            f"unique_urls={record['unique_urls']}",
-            f"unique_parameters={record['unique_parameters']}",
-            f"first_seen={record['first_seen'] or '-'}",
-            f"last_seen={record['last_seen'] or '-'}",
-            f"status_codes={_compact_counter(record['status_codes'])}",
-            f"mime_types={_compact_counter(record['mime_types'])}",
+        return [
+            "summary",
+            record["baseline"],
+            record["comparison"],
+            f"urls={urls['baseline']}->{urls['comparison']}",
+            f"url_added={urls['added']}",
+            f"url_removed={urls['removed']}",
+            f"url_persisted={urls['persisted']}",
+            f"parameters={params['baseline']}->{params['comparison']}",
+            f"parameter_added={params['added']}",
+            f"parameter_removed={params['removed']}",
+            f"parameter_persisted={params['persisted']}",
         ]
-    )
+    if kind == "change":
+        return [
+            record["baseline"],
+            record["comparison"],
+            record["entity"],
+            record["status"],
+            record["value"],
+        ]
+    return [
+        record["domain"],
+        f"captures={record['captures']}",
+        f"accepted={record['accepted_captures']}",
+        f"unique_urls={record['unique_urls']}",
+        f"unique_parameters={record['unique_parameters']}",
+        f"first_seen={record['first_seen'] or '-'}",
+        f"last_seen={record['last_seen'] or '-'}",
+        f"status_codes={_compact_counter(record['status_codes'])}",
+        f"mime_types={_compact_counter(record['mime_types'])}",
+    ]
 
 
 def analysis_path(outdir: Path, domain: str, mode: AnalysisMode, fmt: OutputFormat) -> Path:
