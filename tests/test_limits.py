@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import itertools
 import re
 import socket
 import ssl
@@ -36,21 +37,26 @@ class Clock:
     def __init__(self):
         self.now = 1000.0
         self._sleepers = []
+        self._order = itertools.count()
         self._real_sleep = asyncio.sleep
 
     async def sleep(self, seconds):
         if seconds <= 0:
             await self._real_sleep(0)
             return
-        entry = (self.now + seconds, id(object()), asyncio.Event())
+        # The counter keeps simultaneous wake-ups in order and never compares equal.
+        entry = (self.now + seconds, next(self._order))
         heapq.heappush(self._sleepers, entry)
-        while not entry[2].is_set():
-            for _ in range(50):  # let everybody else run first
-                await self._real_sleep(0)
-            if not entry[2].is_set() and self._sleepers and self._sleepers[0] is entry:
-                heapq.heappop(self._sleepers)
-                self.now = max(self.now, entry[0])
-                entry[2].set()
+        try:
+            while True:
+                for _ in range(50):  # let everybody else run first
+                    await self._real_sleep(0)
+                if self._sleepers[0] == entry:
+                    self.now = max(self.now, entry[0])
+                    return
+        finally:  # also when cancelled: a forgotten entry would stop the clock
+            self._sleepers.remove(entry)
+            heapq.heapify(self._sleepers)
 
 
 @pytest.fixture
