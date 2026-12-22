@@ -4,6 +4,7 @@
 - A search that fails no longer empties the results of an earlier one. Results are collected in `NAME.partial` and replace the earlier file only when the search succeeds; the same goes for analyses and source summaries
 - An interrupted search continues where it stopped when the same command is run again, instead of asking the archive for everything once more. `--restart` starts over
 - Web UI: retries and block size can be set, as the advice shown after a failure suggests
+- New README with a demonstration, a screenshot of the web UI and a comparison with similar tools
 
 ## 1.1.0
 

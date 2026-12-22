@@ -4,7 +4,9 @@
 
 This project is **inspired by ParamSpider** (same objective, fully rewritten with a modern architecture, async I/O, safer output behavior, and professional tooling).
 
-> **OSINT tool**: wayparam does **not** crawl target websites. It only queries the Wayback Machine CDX API.
+> **OSINT tool**: wayparam does **not** crawl target websites. It only queries public web archives: the Wayback Machine and, optionally, Common Crawl.
+
+![wayparam in a terminal](assets/demo.gif)
 
 ## The goal
 
@@ -23,7 +25,7 @@ wayparam implements this goal with:
 - Per-domain output files in `results/` by default
 - Optional streaming to stdout for chaining tools (sort, grep, jq, etc.)
 - Output formats: `txt` or `jsonl`
-- Clear diagnostics and hints (e.g., VPN/proxy blocks) **on stderr**
+- Clear diagnostics and hints (rate limits, archives offline, slow queries, blocks) **on stderr**
 - Historical views for first/last seen, capture counts, status/MIME distributions and parameter prevalence
 - Common Crawl CDXJ collection with latest-index discovery or pinned crawl IDs
 
