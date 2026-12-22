@@ -191,7 +191,7 @@ class _Store:
         if success:
             self._file.commit()
             self._checkpoint.discard()
-        elif self._file.abandon():
+        elif self._file.abandon(keep_empty=self._checkpoint.started):
             self._checkpoint.save()
             log.warning(
                 "%s: what was collected so far is in %s. Run the same search again to continue it.",

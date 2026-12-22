@@ -123,10 +123,10 @@ class ResultFile:
             os.chmod(self.partial, self._mode)
         os.replace(self.partial, self.path)
 
-    def abandon(self) -> bool:
-        """Leave the earlier result alone. True if there are partial rows."""
+    def abandon(self, *, keep_empty: bool = False) -> bool:
+        """Leave the earlier result alone. True if the partial file was kept."""
         self.fh.close()
-        if self.partial.stat().st_size > 0:
+        if keep_empty or self.partial.stat().st_size > 0:
             return True
         self.partial.unlink()
         return False

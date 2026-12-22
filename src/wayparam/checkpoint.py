@@ -85,7 +85,8 @@ class Checkpoint:
         self._partial = result.with_name(result.name + PARTIAL_SUFFIX)
         self._signature = _signature(domain, cfg)
         self._sources: dict[str, Position] = {}
-        #: True when there are earlier rows to continue from.
+        #: True when there is an earlier run to continue. It may not have found
+        #: any row yet: pages full of images take just as long to read.
         self.resumed = False
         if not cfg.restart and self._load():
             self.resumed = self._drop_torn_line() and self._readable(domain, cfg.out_format)
@@ -130,7 +131,7 @@ class Checkpoint:
                 fh.truncate(end)
         except OSError:
             return False
-        return end > 0
+        return True
 
     def _readable(self, domain: str, out_format: str) -> bool:
         """Check every row first: half of a replay could not be taken back."""
@@ -157,6 +158,11 @@ class Checkpoint:
                     )
                 except (KeyError, TypeError):
                     raise ValueError("not a wayparam record") from None
+
+    @property
+    def started(self) -> bool:
+        """Has any page been completed?"""
+        return bool(self._sources)
 
     def finished(self, source: str) -> bool:
         return self._sources.get(source, {}).get("done") == 1

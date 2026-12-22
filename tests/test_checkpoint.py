@@ -171,6 +171,17 @@ def test_an_interrupted_search_continues_where_it_stopped(tmp_path, archive, out
     assert _names(tmp_path) == [name]
 
 
+def test_pages_without_useful_rows_count_as_progress(tmp_path, archive):
+    """A site's first pages may hold nothing but images."""
+    cfg = _cfg(tmp_path, filters=build_filter_options(exclude_path_regex=["."]))
+    archive.down = {3}
+    assert not _run(cfg).ok
+    archive.down, archive.asked = set(), []
+    assert _run(cfg).ok
+    assert archive.asked == [3, 4, 5]
+    assert _rows(tmp_path) == []
+
+
 def test_auto_mode_does_not_probe_again(tmp_path, archive):
     cfg = _cfg(tmp_path, cdx=CdxOptions(block_size=1))
     archive.asked = []
