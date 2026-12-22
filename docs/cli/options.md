@@ -137,6 +137,11 @@ Example (JSONL to jq):
 wayparam -d example.com --stdout --no-files --format jsonl | jq -r '.url'
 ```
 
+### `--restart`
+Start over instead of [continuing an interrupted search](output.md#interrupted-searches).
+
+**Default:** off
+
 ### `--no-files`
 Disable per-domain files. **Requires `--stdout`.**
 

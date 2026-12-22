@@ -200,6 +200,7 @@ def config_from_request(data: dict) -> RunConfig:
             from_ts=(str(data.get("from_ts") or "").strip() or None),
             to_ts=(str(data.get("to_ts") or "").strip() or None),
             limit=_int("limit", 50000, 1, 200000),
+            block_size=_int("block_size", CdxOptions.block_size, 1, 100),
         ),
         commoncrawl=CommonCrawlOptions(
             indexes=tuple(

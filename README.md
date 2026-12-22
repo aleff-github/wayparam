@@ -29,6 +29,7 @@ http://www.example.com/?format=FUZZ&retailerId=FUZZ
 - **Async + concurrency** for speed on multiple domains
 - **Rate limiting** (`--rps`) to be polite with Wayback/CDX
 - **Retry + backoff** and clearer error messages
+- **Interrupted searches continue** where they stopped, and a failed one never overwrites earlier results
 - **Lossless CDX pagination** with automatic block-mode fallback
 - **Historical intelligence**: first/last seen, capture counts, status/MIME distributions, parameter prevalence
 - **Temporal surface intelligence**: year/month timelines of archived endpoint and parameter activity

@@ -105,6 +105,9 @@ JSON Lines records with keys:
 .BR fetched_at .
 .RE
 .TP
+.BR \-\-restart
+Start over instead of continuing an interrupted search.
+.TP
 .BR \-\-no\-files
 Do not write per-domain output files. Requires
 .BR --stdout .
@@ -429,6 +432,12 @@ Historical parameter-pair co-occurrence evidence.
 .TP
 .I results/<domain>.report.jsonl
 Versioned historical evidence report bundle.
+.PP
+A search writes to
+.I results/<domain>.txt.partial
+and renames the file when it succeeds, so a failure never replaces earlier
+results. Running an interrupted search again continues it, using the position in
+.IR results/<domain>.txt.resume .
 .SH EXIT STATUS
 .TP
 .B 0

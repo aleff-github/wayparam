@@ -267,7 +267,7 @@ class _FakeProvider:
         self.fail = fail
         self.state = state
 
-    async def iter_urls(self, domain, *, client):
+    async def iter_urls(self, domain, *, client, walk=None):
         try:
             for url in self.urls:
                 yield SourceRecord(original=url, source=self.name)

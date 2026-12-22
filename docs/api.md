@@ -13,6 +13,7 @@ Fields:
 - `sources: tuple["wayback" | "commoncrawl", ...]` (default: `("wayback",)`)
 - `outdir: Path` (default: `results`)
 - `write_files: bool` (default: `True`)
+- `restart: bool` (default: `False`) — ignore an interrupted search
 - `out_format: "txt" | "jsonl"`
 - `analysis: "history" | "params" | "summary" | None`
 - `max_results: int` (default: `0`, meaning no cap) — global budget across the

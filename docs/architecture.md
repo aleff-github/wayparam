@@ -32,7 +32,9 @@ wayparam is intentionally modular. Each module has a single responsibility, whic
    - Global RPS limiter (optional)
 11. **textsafe.py**
    - Neutralizes control characters coming from archive data
-12. **privileges.py**
+12. **checkpoint.py**
+   - Remembers how far an interrupted search got, so that it can continue
+13. **privileges.py**
    - Gives up privileges borrowed through sudo and similar tools
 
 ## Why this structure matters

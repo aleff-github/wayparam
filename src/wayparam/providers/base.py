@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import httpx
+
+if TYPE_CHECKING:  # checkpoint needs the configuration, which needs this package
+    from ..checkpoint import Walk
 
 SourceName = Literal["wayback", "commoncrawl"]
 SOURCE_NAMES: tuple[SourceName, ...] = ("wayback", "commoncrawl")
@@ -27,9 +30,12 @@ class UrlProvider(Protocol):
     name: SourceName
 
     def iter_urls(
-        self, domain: str, *, client: httpx.AsyncClient
+        self, domain: str, *, client: httpx.AsyncClient, walk: Walk | None = None
     ) -> AsyncGenerator[SourceRecord, None]:
-        """Yield archived URL records for one target domain."""
+        """Yield archived URL records for one target domain.
+
+        `walk` says where to start and is told about every page completed.
+        """
         ...
 
 

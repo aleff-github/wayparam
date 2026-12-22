@@ -29,6 +29,7 @@ import re
 import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -36,6 +37,9 @@ from .diagnostics import HttpRequestError
 from .http import HttpConfig, get_text, iter_lines
 from .ratelimit import RateLimiter
 from .textsafe import escape_controls
+
+if TYPE_CHECKING:
+    from .checkpoint import Walk
 
 log = logging.getLogger("wayparam")
 
@@ -213,9 +217,16 @@ async def _iter_rows(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
+    walk: Walk | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Walk every page of a query in the configured mode, yielding raw rows."""
+    """Walk every page of a query in the configured mode, yielding raw rows.
+
+    Only the block walk can be continued by `walk`: its pages have fixed places.
+    """
     mode = opt.pagination if opt.pagination in PAGINATION_MODES else "auto"
+    start_block = walk.start_block() if walk else 0
+    if mode == "auto" and start_block:
+        mode = "blocks"  # the probe already found more than one page
 
     if mode == "auto":
         try:
@@ -262,7 +273,12 @@ async def _iter_rows(
             )
         )
         if pages is not None:
-            for page in range(pages):
+            first = start_block // opt.block_size
+            if first > pages:  # not the index that the position refers to
+                first = 0
+            if first:
+                log.warning("%s: continuing at page %d of %d.", domain, first + 1, pages)
+            for page in range(first, pages):
                 # Streamed, not buffered: a block page is the one response that
                 # can run to tens of megabytes, and the whole point of asking
                 # for many blocks at once is to make it big.
@@ -278,6 +294,8 @@ async def _iter_rows(
                         yield line
                 finally:
                     await lines.aclose()
+                if walk:
+                    walk.reached({"block": (page + 1) * opt.block_size})
             return
         log.warning(
             "%s: the CDX block pagination API is unavailable for this query; "
@@ -317,6 +335,7 @@ def iter_original_urls(
     http_config: HttpConfig,
     rate_limiter: RateLimiter | None,
     opt: CdxOptions,
+    walk: Walk | None = None,
     # AsyncGenerator, not AsyncIterator: callers close this explicitly when they
     # stop early, and only a generator offers aclose().
 ) -> AsyncGenerator[str, None]:
@@ -326,7 +345,12 @@ def iter_original_urls(
     if opt.metadata:
         opt = replace(opt, metadata=False)
     return _iter_rows(
-        domain, client=client, http_config=http_config, rate_limiter=rate_limiter, opt=opt
+        domain,
+        client=client,
+        http_config=http_config,
+        rate_limiter=rate_limiter,
+        opt=opt,
+        walk=walk,
     )
 
 

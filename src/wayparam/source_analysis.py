@@ -4,14 +4,18 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .config import RunConfig
 from .core import DomainStats, ProgressCallback, fingerprint, run
-from .output import OutputFormat, UrlRecord, json_line, open_outfile, result_path
+from .output import OutputFormat, ResultFile, UrlRecord, json_line, result_path
 from .providers import SourceName
+
+log = logging.getLogger("wayparam")
 
 
 @dataclass(frozen=True)
@@ -228,5 +232,9 @@ def write_source_summary_files(result: SourceSummaryRunResult, cfg: RunConfig) -
         if summary is None:
             continue
         path = _summary_path(cfg.outdir, domain, cfg.out_format)
-        with open_outfile(path) as fh:
-            fh.write(format_source_summary(summary, cfg.out_format) + "\n")
+        if any(domain == name for name, _ in result.errors) and os.path.lexists(path):
+            log.warning("%s: the search failed, so %s was left as it was.", domain, path)
+            continue
+        out = ResultFile(path)
+        out.fh.write(format_source_summary(summary, cfg.out_format) + "\n")
+        out.commit()

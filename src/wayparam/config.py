@@ -40,6 +40,8 @@ class RunConfig:
     sources: tuple[SourceName, ...] = ("wayback",)
     outdir: Path = Path("results")
     write_files: bool = True
+    #: Ignore an interrupted search instead of continuing it.
+    restart: bool = False
     out_format: OutputFormat = "txt"
     analysis: AnalysisMode | None = None
     #: Time bucket used by the temporal timeline analysis.
