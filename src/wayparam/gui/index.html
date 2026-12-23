@@ -111,6 +111,10 @@
         <label><span>Concurrency</span><input type="number" id="concurrency" value="6" min="1" max="64"></label>
         <label><span title="Wayback allows about 30 requests per minute (0.5/s) per IP address and blocks those that exceed it">Wayback req/s (max 0.5)</span><input type="number" id="rps" value="0.4" min="0" step="0.1"></label>
       </div>
+      <div class="row">
+        <label><span>Retries (--retries)</span><input type="number" id="retries" value="4" min="0" max="10"></label>
+        <label><span>Blocks/page (--block-size)</span><input type="number" id="block_size" value="9" min="1" max="100"></label>
+      </div>
       <label><span>Proxy</span><input type="text" id="proxy" placeholder="http://127.0.0.1:8080"></label>
     </fieldset>
 
@@ -220,6 +224,7 @@
       all_urls: on("all_urls"), drop_tracking: on("drop_tracking"),
       ext_blacklist: val("ext_blacklist"), ext_whitelist: val("ext_whitelist"),
       concurrency: Number(val("concurrency")) || 6, rps: val("rps"),
+      retries: val("retries"), block_size: val("block_size"),
       proxy: val("proxy"), outdir: val("outdir"), format: val("format"),
       source: val("source"), cc_index: val("cc_index") || "latest",
       cc_page_size: Number(val("cc_page_size")) || 5,

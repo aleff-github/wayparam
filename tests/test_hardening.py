@@ -406,7 +406,7 @@ def test_a_closed_consumer_cancels_the_other_domains(kind, monkeypatch):
     class Provider:
         name = "wayback"
 
-        async def iter_urls(self, domain, *, client):
+        async def iter_urls(self, domain, *, client, walk=None):
             async for url in rows(domain):
                 yield SourceRecord(original=url, source="wayback")
 

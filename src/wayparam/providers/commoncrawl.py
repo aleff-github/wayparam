@@ -13,7 +13,8 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -22,6 +23,9 @@ from ..ratelimit import RateLimiter
 from ..textsafe import escape_controls
 from ..wayback import CdxOptions
 from .base import SourceName, SourceRecord
+
+if TYPE_CHECKING:
+    from ..checkpoint import Position, Walk
 
 COLLINFO_ENDPOINT = "https://index.commoncrawl.org/collinfo.json"
 INDEX_ROOT = "https://index.commoncrawl.org"
@@ -83,6 +87,16 @@ def parse_index_record(line: str) -> SourceRecord | None:
         status_code=optional_text("status"),
         mime_type=optional_text("mime"),
     )
+
+
+def _part_of(walk: Walk, index_id: str) -> Walk:
+    """The share of a walk that concerns one crawl."""
+
+    def reached(position: Position) -> None:
+        walk.reached({**position, "index": index_id})
+
+    here = walk.start.get("index") == index_id
+    return replace(walk, start=walk.start if here else {}, reached=reached)
 
 
 class CommonCrawlProvider:
@@ -232,6 +246,7 @@ class CommonCrawlProvider:
         client: httpx.AsyncClient,
         endpoint: str,
         domain: str,
+        walk: Walk | None = None,
     ) -> AsyncGenerator[SourceRecord, None]:
         pages = await self._page_count(client, endpoint, domain)
         if pages is None:
@@ -240,7 +255,10 @@ class CommonCrawlProvider:
             # source if that metadata endpoint changes temporarily.
             pages = 1
 
-        for page in range(pages):
+        size = self._options.page_size
+        first = walk.start_block() // size if walk else 0
+        # An index that shrank is not the one the position refers to.
+        for page in range(first if first <= pages else 0, pages):
             params = self._base_params(domain)
             params += [
                 ("output", "json"),
@@ -258,12 +276,20 @@ class CommonCrawlProvider:
                     yield record
             finally:
                 await lines.aclose()
+            if walk:
+                walk.reached({"block": (page + 1) * size})
 
     async def iter_urls(
-        self, domain: str, *, client: httpx.AsyncClient
+        self, domain: str, *, client: httpx.AsyncClient, walk: Walk | None = None
     ) -> AsyncGenerator[SourceRecord, None]:
-        for _index_id, endpoint in await self._resolve_indexes(client):
-            records = self._iter_index(client, endpoint, domain)
+        indexes = await self._resolve_indexes(client)
+        ids = [index_id for index_id, _ in indexes]
+        start = walk.start.get("index") if walk else None
+        # "latest" may have moved on since: then there is nothing to skip.
+        first = ids.index(start) if isinstance(start, str) and start in ids else 0
+        for index_id, endpoint in indexes[first:]:
+            part = _part_of(walk, index_id) if walk else None
+            records = self._iter_index(client, endpoint, domain, part)
             try:
                 async for record in records:
                     yield record

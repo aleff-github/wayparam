@@ -51,36 +51,85 @@ def result_path(outdir: Path, domain: str, fmt: OutputFormat, *, mode: str | Non
     return outdir / f"{safe_domain}{suffix}.{fmt}"
 
 
-def _open_untrapped(path: str, flags: int) -> int:
-    """Open a result file for writing, but only if it is what it looks like.
+#: Added to the name of a result that is still being collected.
+PARTIAL_SUFFIX = ".partial"
+
+
+def _refuse_trap(info: os.stat_result, path: str | Path) -> None:
+    if stat.S_ISLNK(info.st_mode):
+        raise OSError(errno.ELOOP, "refusing to write through a symbolic link", str(path))
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(errno.EINVAL, "refusing to write to a special file", str(path))
+    if info.st_nlink > 1:
+        raise OSError(errno.EMLINK, "refusing to write to a hard-linked file", str(path))
+
+
+def open_untrapped(path: str, flags: int) -> int:
+    """Open a file in the output directory, but only if it is what it looks like.
 
     The output directory may be writable by others, and result names are
     predictable. A link planted there would redirect the write to any file this
     process may modify, so nothing is truncated before the opened file is known
     to be a regular one with no other name.
     """
-    flags &= ~os.O_TRUNC
+    truncate = flags & os.O_TRUNC
     # O_NONBLOCK: a planted FIFO must fail instead of hanging the run.
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = flags & ~os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if os.path.islink(path):  # a clear message, and platforms without O_NOFOLLOW
-        raise OSError(errno.ELOOP, "refusing to write through a symbolic link", path)
+        _refuse_trap(os.lstat(path), path)
     fd = os.open(path, flags, 0o666)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError(errno.EINVAL, "refusing to write to a special file", path)
-        if info.st_nlink > 1:
-            raise OSError(errno.EMLINK, "refusing to write to a hard-linked file", path)
-        os.ftruncate(fd, 0)
+        _refuse_trap(os.fstat(fd), path)
+        if truncate:
+            os.ftruncate(fd, 0)
     except BaseException:
         os.close(fd)
         raise
     return fd
 
 
-def open_outfile(path: Path) -> TextIO:
+def open_outfile(path: Path, *, append: bool = False) -> TextIO:
     path.parent.mkdir(parents=True, exist_ok=True)
-    return open(path, "w", encoding="utf-8", newline="\n", opener=_open_untrapped)
+    mode: Literal["a", "w"] = "a" if append else "w"
+    return open(path, mode, encoding="utf-8", newline="\n", opener=open_untrapped)
+
+
+class ResultFile:
+    """A result that takes its final name only once it is complete.
+
+    Until then it is written next to it, as NAME.partial. An archive that goes
+    offline halfway through must not cost the user the results of a search that
+    did work.
+    """
+
+    def __init__(self, path: Path, *, append: bool = False):
+        self.path = path
+        self.partial = path.with_name(path.name + PARTIAL_SUFFIX)
+        self._mode: int | None = None
+        try:
+            earlier = os.lstat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            # Found out now rather than after an hour of collecting.
+            _refuse_trap(earlier, path)
+            self._mode = stat.S_IMODE(earlier.st_mode)
+        self.fh = open_outfile(self.partial, append=append)
+
+    def commit(self) -> None:
+        """Replace the earlier result, if any, in one step."""
+        self.fh.close()
+        if self._mode is not None:  # somebody may have made it private
+            os.chmod(self.partial, self._mode)
+        os.replace(self.partial, self.path)
+
+    def abandon(self, *, keep_empty: bool = False) -> bool:
+        """Leave the earlier result alone. True if the partial file was kept."""
+        self.fh.close()
+        if keep_empty or self.partial.stat().st_size > 0:
+            return True
+        self.partial.unlink()
+        return False
 
 
 def json_line(record: dict, *, compact: bool = False) -> str:

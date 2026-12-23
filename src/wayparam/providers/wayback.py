@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -10,6 +11,9 @@ from ..http import HttpConfig
 from ..ratelimit import RateLimiter
 from ..wayback import CdxOptions, iter_original_urls
 from .base import SourceName, SourceRecord
+
+if TYPE_CHECKING:
+    from ..checkpoint import Walk
 
 
 class WaybackProvider:
@@ -21,7 +25,7 @@ class WaybackProvider:
         self._rate_limiter = RateLimiter(rps, service="wayback")
 
     async def iter_urls(
-        self, domain: str, *, client: httpx.AsyncClient
+        self, domain: str, *, client: httpx.AsyncClient, walk: Walk | None = None
     ) -> AsyncGenerator[SourceRecord, None]:
         urls = iter_original_urls(
             domain,
@@ -29,6 +33,7 @@ class WaybackProvider:
             http_config=self._http,
             rate_limiter=self._rate_limiter,
             opt=self._cdx,
+            walk=walk,
         )
         try:
             async for url in urls:

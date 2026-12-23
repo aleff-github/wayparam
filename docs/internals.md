@@ -76,6 +76,16 @@ resumeKey-shaped probe settles whether the result even spans pages. If it does
 not — the common case — there is no boundary, nothing can be lost, and the run
 is done in a single request.
 
+### Continuing an interrupted walk
+Providers receive a `Walk`: where to start, and a callback for every completed
+page. `core` flushes the partial file before the position is saved, so a position
+never skips rows that did not reach the disk. The failed page is read again in
+full and rows already collected are dropped by the usual deduplication, which is
+also what makes a changed index harmless.
+
+Positions are index blocks rather than page numbers, because the advice for slow
+queries is to lower `--block-size`.
+
 ### Memory on a large run
 Two things bound a long run, and they were measured rather than guessed
 (250 000 unique URLs from one 13 MB block page):

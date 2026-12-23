@@ -4,21 +4,42 @@
 [![PyPI](https://img.shields.io/pypi/v/wayparam?color=A81D33)](https://pypi.org/project/wayparam/)
 [![BlackArch](https://img.shields.io/badge/BlackArch-available-1793D1?logo=archlinux&logoColor=white)](https://github.com/BlackArch/blackarch/tree/master/packages/wayparam)
 
-**wayparam** is a modern, cross-platform CLI tool to **fetch historical URLs from public web archive indexes**, filter out “boring” URLs (static assets), and **normalize query parameters** so you can focus on endpoints that actually matter. Wayback remains the default source, with Common Crawl available as an opt-in provider.
+**See which pages and parameters a site has exposed over the years, without sending it a single request.**
 
-This project is **inspired by ParamSpider** (same overall goal, completely rewritten with a more robust architecture, modern async I/O, better filtering, and production-friendly output behavior).
+wayparam searches public web archives (the Wayback Machine, Common Crawl or both), removes images and other noise, and turns thousands of archived addresses into a short list of endpoints and query parameters. It can also tell when each parameter first and last appeared, and what changed between two periods.
 
-> OSINT tool: **wayparam does not crawl targets**. It queries public archive indexes (Wayback and, optionally, Common Crawl).
+![wayparam in a terminal: a search, then the history of each parameter](https://raw.githubusercontent.com/aleff-github/wayparam/main/docs/assets/demo.gif)
 
-Convert this `example.com` into something like this:
-
+```bash
+pipx install wayparam
+wayparam -d example.com
 ```
-...
-http://www.example.com/_next/image?q=FUZZ&url=FUZZ&w=FUZZ
-https://www.example.com/_Incapsula_Resource?SWJIYLWA=FUZZ
-http://www.example.com/?format=FUZZ&retailerId=FUZZ
-...
-```
+
+It is a passive OSINT tool: it only talks to the archives, never to the target.
+
+## Why wayparam
+
+- **It is about parameters, not only URLs.** Values are masked, duplicates merged, and `--params`, `--timeline` and `--changes` show how the surface of a site evolved.
+- **It respects the archives.** The Wayback Machine allows about 30 requests per minute and blocks those who insist. wayparam stays below that by default and says in plain language what went wrong when an archive does not answer.
+- **It does not lose work.** An interrupted search continues where it stopped, and a failed one never replaces earlier results.
+- **It treats archived data as hostile.** Anyone can get an address archived: control characters and forged lines never reach your terminal or your files.
+- **It fits in a pipeline.** Clean stdout, TXT or JSONL, and an optional [local web page](#web-interface-optional) for those who prefer clicking.
+
+### Compared with similar tools
+
+From the documentation of each project and, for the sources of waybackurls, its code. December 2026. A dash means that it is not mentioned.
+
+| | wayparam | [ParamSpider](https://github.com/devanshbatham/ParamSpider) | [waybackurls](https://github.com/tomnomnom/waybackurls) | [gau](https://github.com/lc/gau) | [waymore](https://github.com/xnl-h4ck3r/waymore) |
+|---|---|---|---|---|---|
+| Sources | Wayback, Common Crawl | Wayback | Wayback, Common Crawl (a 2018 index), VirusTotal | Wayback, Common Crawl, OTX, URLScan | the same as gau, plus VirusTotal, GhostArchive, Intelligence X |
+| Masks parameter values | yes | yes | – | – | – |
+| First and last time a parameter was seen | yes | – | – | – | – |
+| Changes between two periods | yes | – | – | – | – |
+| Continues an interrupted URL search | yes | – | – | – | – |
+| Downloads the archived pages | – | – | – | – | yes |
+| Written in | Python | Python | Go | Go | Python |
+
+**Use something else** if you want as many URLs as possible from as many sources as possible ([waymore](https://github.com/xnl-h4ck3r/waymore), [gau](https://github.com/lc/gau)) or the content of the archived pages (waymore). wayparam started as a rewrite of ParamSpider and owes it the idea.
 
 ---
 
@@ -29,6 +50,7 @@ http://www.example.com/?format=FUZZ&retailerId=FUZZ
 - **Async + concurrency** for speed on multiple domains
 - **Rate limiting** (`--rps`) to be polite with Wayback/CDX
 - **Retry + backoff** and clearer error messages
+- **Interrupted searches continue** where they stopped, and a failed one never overwrites earlier results
 - **Lossless CDX pagination** with automatic block-mode fallback
 - **Historical intelligence**: first/last seen, capture counts, status/MIME distributions, parameter prevalence
 - **Temporal surface intelligence**: year/month timelines of archived endpoint and parameter activity
@@ -52,6 +74,14 @@ http://www.example.com/?format=FUZZ&retailerId=FUZZ
 
 ## Installation
 
+### From PyPI (recommended)
+
+```bash
+pipx install wayparam     # isolated, keeps the CLI on your PATH
+# or
+pip install wayparam
+```
+
 ### BlackArch Linux
 
 wayparam is officially available in the BlackArch Linux repository.
@@ -61,14 +91,6 @@ sudo pacman -S wayparam
 ```
 
 On an existing Arch Linux installation with the BlackArch repository enabled, the same package can be installed directly with `pacman`.
-
-### From PyPI (recommended)
-
-```bash
-pipx install wayparam     # isolated, keeps the CLI on your PATH
-# or
-pip install wayparam
-```
 
 ### Snap (Linux)
 
@@ -95,11 +117,15 @@ for how it is built and what it would take to publish one.
 
 ### Web interface (optional)
 
-The interface is a separate, opt-in component: the CLI never depends on it.
+The same searches from a page in your browser, served by your own computer:
+
+![The wayparam web interface listing the archived URLs of a domain](https://raw.githubusercontent.com/aleff-github/wayparam/main/docs/assets/web-ui.png)
+
+The CLI never depends on it. The GitHub releases ship it as a separate `.deb`,
+`wayparam-gui`.
 
 ```bash
-sudo apt install wayparam-gui      # separate package; pulls in wayparam
-wayparam-gui                       # or: snap run wayparam.gui
+wayparam-gui                       # with pipx or pip; in the snap: wayparam.gui
 ```
 
 It prints a URL containing a per-run token and opens the page in your browser

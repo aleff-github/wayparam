@@ -12,16 +12,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TypeVar
 
 import httpx
 
+from .checkpoint import Checkpoint, Walk
 from .config import RunConfig
 from .filters import filter_and_canonicalize
 from .http import refuse_foreign_request
-from .output import UrlRecord, now_utc_iso, open_outfile, result_path, write_record
+from .output import ResultFile, UrlRecord, now_utc_iso, result_path, write_record
 from .providers import UrlProvider, build_providers
 
 log = logging.getLogger("wayparam")
@@ -153,6 +154,54 @@ def fingerprint(url: str) -> int:
     return int.from_bytes(hashlib.blake2b(url.encode("utf-8"), digest_size=16).digest(), "big")
 
 
+class _Store:
+    """Where the results of one domain are kept while they are collected."""
+
+    def __init__(self, domain: str, cfg: RunConfig):
+        path = result_path(cfg.outdir, domain, cfg.out_format)
+        self._cfg = cfg
+        self._domain = domain
+        self._checkpoint = Checkpoint(path, domain, cfg)
+        self._file = ResultFile(path, append=self._checkpoint.resumed)
+        self._written = 0
+
+    def earlier_records(self) -> Iterable[UrlRecord]:
+        """What an interrupted run of the same search had already collected."""
+        if not self._checkpoint.resumed:
+            return ()
+        log.warning("%s: continuing the search that was interrupted.", self._domain)
+        return self._checkpoint.earlier_records(self._domain, self._cfg.out_format)
+
+    def add(self, rec: UrlRecord) -> None:
+        write_record(self._file.fh, rec, self._cfg.out_format)
+        self._written += 1
+        if self._written % _FLUSH_EVERY == 0:
+            self._file.fh.flush()
+
+    def finished(self, source: str) -> bool:
+        return self._checkpoint.finished(source)
+
+    def finish(self, source: str) -> None:
+        self._checkpoint.finish(source)
+
+    def walk(self, source: str) -> Walk:
+        return self._checkpoint.walk(source, self._file.fh.flush)
+
+    def close(self, *, success: bool) -> None:
+        if success:
+            self._file.commit()
+            self._checkpoint.discard()
+        elif self._file.abandon(keep_empty=self._checkpoint.started):
+            self._checkpoint.save()
+            log.warning(
+                "%s: what was collected so far is in %s. Run the same search again to continue it.",
+                self._domain,
+                self._file.partial,
+            )
+        else:
+            self._checkpoint.discard()
+
+
 async def _process_domain(
     domain: str,
     cfg: RunConfig,
@@ -175,17 +224,32 @@ async def _process_domain(
     errors: list[Exception] = []
     seen: set[int | tuple[str, int]] = set()
 
-    out_fh = (
-        open_outfile(result_path(cfg.outdir, domain, cfg.out_format)) if cfg.write_files else None
-    )
+    def is_new(url: str, source: str) -> bool:
+        fp = fingerprint(url)
+        key = (source, fp) if cfg.provenance else fp
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
 
+    store = _Store(domain, cfg) if cfg.write_files else None
+    success = False
     try:
+        for rec in store.earlier_records() if store else ():
+            if is_new(rec.url, rec.source) and budget.take():
+                kept += 1
+                if on_record:
+                    on_record(rec)
+
         for provider_index, provider in enumerate(providers):
             if budget.exhausted:
                 complete = False
                 break
+            if store and store.finished(provider.name):
+                continue
 
-            records = provider.iter_urls(domain, client=client)
+            walk = store.walk(provider.name) if store else None
+            records = provider.iter_urls(domain, client=client, walk=walk)
             try:
                 async for item in records:
                     fetched += 1
@@ -195,14 +259,8 @@ async def _process_domain(
                     # Filter before canonicalizing: most archived URLs are static
                     # assets, so the early exit is what keeps the common path cheap.
                     canon = filter_and_canonicalize(item.original, cfg.filters, cfg.normalize)
-                    if canon is None:
+                    if canon is None or not is_new(canon, item.source):
                         continue
-
-                    fp = fingerprint(canon)
-                    key = (item.source, fp) if cfg.provenance else fp
-                    if key in seen:
-                        continue
-                    seen.add(key)
 
                     if not budget.take():
                         complete = False
@@ -215,13 +273,13 @@ async def _process_domain(
                         source=item.source,
                         fetched_at=now_utc_iso(),
                     )
-
-                    if out_fh:
-                        write_record(out_fh, rec, cfg.out_format)
-                        if kept % _FLUSH_EVERY == 0:
-                            out_fh.flush()
+                    if store:
+                        store.add(rec)
                     if on_record:
                         on_record(rec)
+                else:
+                    if store:
+                        store.finish(provider.name)
 
             except BrokenPipeError:
                 raise
@@ -239,9 +297,10 @@ async def _process_domain(
             if budget.exhausted and provider_index < len(providers) - 1:
                 complete = False
                 break
+        success = not errors
     finally:
-        if out_fh:
-            out_fh.close()
+        if store:
+            store.close(success=success)
 
     stats = DomainStats(domain=domain, fetched=fetched, kept=kept, complete=complete)
     return stats, errors

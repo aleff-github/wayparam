@@ -1,3 +1,12 @@
+wayparam (1.2.0-1) noble; urgency=medium
+
+  * New upstream release.
+  * Keep the results of an earlier search when a new one fails.
+  * Continue an interrupted search where it stopped; --restart starts over.
+  * Web UI: retries and block size can be set.
+
+ -- Aleff <alessandro.greco.1@protonmail.com>  Wed, 23 Dec 2026 08:01:16 +0100
+
 wayparam (1.1.0-1) noble; urgency=medium
 
   * New upstream security and reliability release.

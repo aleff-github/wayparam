@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from collections import Counter
 from collections.abc import Generator, Iterator
@@ -23,7 +24,7 @@ from .config import AnalysisMode, RunConfig, TimelineGranularity
 from .core import Budget, DomainStats, ProgressCallback, for_each_domain, open_client
 from .filters import filter_and_canonicalize
 from .normalize import query_names
-from .output import OutputFormat, json_line, open_outfile, result_path
+from .output import OutputFormat, ResultFile, json_line, result_path
 from .ratelimit import RateLimiter
 from .textsafe import escape_controls
 from .wayback import CaptureRecord, iter_captures
@@ -818,9 +819,26 @@ def _analysis_batches(
 def _write_analysis_batch(
     cfg: RunConfig, mode: AnalysisMode, domain: str, records: list[dict]
 ) -> None:
-    with open_outfile(analysis_path(cfg.outdir, domain, mode, cfg.out_format)) as fh:
+    out = ResultFile(analysis_path(cfg.outdir, domain, mode, cfg.out_format))
+    try:
         for record in records:
-            fh.write(format_record(record, cfg.out_format) + "\n")
+            out.fh.write(format_record(record, cfg.out_format) + "\n")
+    except BaseException:
+        out.abandon()
+        raise
+    out.commit()
+
+
+def _save(
+    result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode, domain: str, records: list[dict]
+) -> None:
+    """Write one domain's file, unless that would replace a good one with less."""
+    failed = any(domain == name for name, _ in result.errors)
+    path = analysis_path(cfg.outdir, domain, mode, cfg.out_format)
+    if failed and os.path.lexists(path):
+        log.warning("%s: the search failed, so %s was left as it was.", domain, path)
+        return
+    _write_analysis_batch(cfg, mode, domain, records)
 
 
 def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: AnalysisMode) -> None:
@@ -828,7 +846,7 @@ def write_analysis_files(result: HistoryRunResult, cfg: RunConfig, mode: Analysi
         return
     cfg.outdir.mkdir(parents=True, exist_ok=True)
     for domain, records in _analysis_batches(result, cfg, mode):
-        _write_analysis_batch(cfg, mode, domain, records)
+        _save(result, cfg, mode, domain, records)
         # Release this domain before records_for allocates the next batch.
         del records
 
@@ -856,7 +874,7 @@ def iter_analysis_output(
     if len(cfg.domains) == 1:
         cfg.outdir.mkdir(parents=True, exist_ok=True)
         for domain, records in _analysis_batches(result, cfg, mode):
-            _write_analysis_batch(cfg, mode, domain, records)
+            _save(result, cfg, mode, domain, records)
             yield from records
         return
 
@@ -880,7 +898,7 @@ def iter_analysis_output(
     try:
         for domain, records in _analysis_batches(result, cfg, mode):
             # Final-file failures must propagate; only temporary I/O is optional.
-            _write_analysis_batch(cfg, mode, domain, records)
+            _save(result, cfg, mode, domain, records)
             if spool is not None and not failed:
                 for record in records:
                     line = json.dumps(record, ensure_ascii=False) + "\n"

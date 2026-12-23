@@ -125,6 +125,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--no-files", action="store_true", help="Do not write per-domain files (use with --stdout)."
     )
     p.add_argument(
+        "--restart",
+        action="store_true",
+        help="Start over instead of continuing an interrupted search.",
+    )
+    p.add_argument(
         "--stats", action="store_true", help="Print per-domain stats to stderr at the end."
     )
     p.add_argument("--quiet", action="store_true", help="Only show errors (stderr).")
@@ -435,6 +440,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
         sources=args.source,
         outdir=Path(args.outdir),
         write_files=not args.no_files,
+        restart=args.restart,
         out_format=args.format,
         analysis=analysis_mode,
         timeline_granularity=args.timeline_granularity,

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import wayparam.gui.server as server_module
 from wayparam.analysis import DomainHistory, HistoryRunResult
 from wayparam.core import DomainStats, RunResult
 from wayparam.gui.server import (
@@ -937,3 +938,14 @@ def test_side_by_side_layout_keeps_results_and_stop_on_screen():
     # Both columns can scroll internally once they are bounded.
     assert "overflow-y: auto" in _css_block(base, "form {")
     assert "overflow: auto" in _css_block(base, "#results {")
+
+
+def test_the_form_offers_the_settings_its_advice_mentions():
+    cfg = config_from_request({"domains": "example.com", "retries": "8", "block_size": "3"})
+    assert cfg.http.retries == 8
+    assert cfg.cdx.block_size == 3
+    blank = config_from_request({"domains": "example.com", "retries": "", "block_size": ""})
+    assert blank.http.retries == 4
+    assert blank.cdx.block_size == 9
+    page = (Path(server_module.__file__).with_name("index.html")).read_text(encoding="utf-8")
+    assert "--retries" in page and "--block-size" in page
